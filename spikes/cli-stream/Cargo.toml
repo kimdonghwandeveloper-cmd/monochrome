@@ -1,0 +1,12 @@
+[package]
+name = "cli-stream-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util"] }
+
+# 루트 패키지와 분리된 독립 스파이크 크레이트
+[workspace]

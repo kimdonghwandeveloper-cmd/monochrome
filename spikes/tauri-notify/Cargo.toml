@@ -1,0 +1,16 @@
+[package]
+name = "tauri-notify-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-notification = "2.6"
+serde_json = "1"
+
+# 루트 패키지와 분리된 독립 스파이크 크레이트
+[workspace]
