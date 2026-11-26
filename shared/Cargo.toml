@@ -1,0 +1,11 @@
+[package]
+name = "monochrome-shared"
+description = "데몬과 앱이 함께 쓰는 통신 형식(타입 정의)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ts-rs = "12"
