@@ -42,6 +42,7 @@ async fn start_server(name: &str) -> (u16, String, watch::Sender<bool>) {
         db,
         agents,
         token: token.clone(),
+        hook_token: format!("hook-{token}"),
         info: DaemonInfo {
             version: "test".into(),
             data_dir: paths.root().display().to_string(),
@@ -161,7 +162,7 @@ async fn permission_hook_requires_token_and_active_session() {
     assert_eq!(response.status(), 401);
     let response = client
         .post(&url)
-        .bearer_auth(token)
+        .bearer_auth(format!("hook-{token}"))
         .json(&serde_json::json!({"hook_event_name":"PermissionRequest"}))
         .send()
         .await

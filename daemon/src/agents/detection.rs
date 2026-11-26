@@ -210,4 +210,16 @@ mod tests {
         }
         assert!(command(Path::new("x.cmd"), &["hello & whoami".into()]).is_err());
     }
+
+    /// exe가 없는 Windows 환경에서도 cmd 래퍼로 버전을 확인할 수 있는지 검증한다
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cmd_wrapper_probe() {
+        let root = crate::test_support::temp_dir("detect-cmd");
+        let path = root.join("agent.cmd");
+        std::fs::write(&path, "@echo off\r\necho fixture-cli 1.0\r\n").unwrap();
+        let (success, text) = probe(&path, &["--version"]).await.unwrap();
+        assert!(success);
+        assert_eq!(text.trim(), "fixture-cli 1.0");
+    }
 }

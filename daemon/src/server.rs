@@ -31,6 +31,8 @@ pub struct AppState {
     pub db: Arc<Mutex<Connection>>,
     /// WebSocket 연결 토큰
     pub token: String,
+    /// HTTP 훅에만 허용하는 별도 토큰 (CLI에 WebSocket 권한을 주지 않는다)
+    pub hook_token: String,
     /// `daemon_info` 요청에 돌려줄 정보
     pub info: DaemonInfo,
     /// 종료 신호 (true가 되면 열린 연결을 닫는다)
@@ -68,7 +70,7 @@ async fn permission_hook(
         .get("authorization")
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "));
-    if !token.is_some_and(|t| token_matches(t, &state.token)) {
+    if !token.is_some_and(|t| token_matches(t, &state.hook_token)) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match state.agents.permission_hook(agent_id, payload).await {

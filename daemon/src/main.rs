@@ -102,6 +102,7 @@ async fn run(args: Args) -> io::Result<()> {
 
     let stdin_closed = args.watch_stdin.then(watch_stdin);
     let token = server::new_token()?;
+    let hook_token = server::new_token()?;
     let listener = server::bind(args.port.unwrap_or(config.server.port)).await?;
     let port = listener.local_addr()?.port();
     // 앱 전용 훅만 이 토큰을 환경변수로 전달받는다. 사용자 설정에는 기록하지 않는다.
@@ -115,11 +116,12 @@ async fn run(args: Args) -> io::Result<()> {
         paths.root().to_path_buf(),
         shutdown_rx.clone(),
     ));
-    agents.configure_hook(port, token.clone());
+    agents.configure_hook(port, hook_token.clone());
     let state = Arc::new(AppState {
         db,
         agents: agents.clone(),
         token: token.clone(),
+        hook_token,
         info: DaemonInfo {
             version: VERSION.to_string(),
             data_dir: paths.root().display().to_string(),
