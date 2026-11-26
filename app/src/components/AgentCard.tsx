@@ -6,7 +6,7 @@ import { applyCardEvent, emptyCardState, highestUsage, statusLabel } from "./age
 import AgentExecutionControls from "./AgentExecutionControls";
 
 /** 저장 기록을 읽는 동안 받은 이벤트를 재생해 누락 없이 카드 한 개를 표시한다. */
-export default function AgentCard({ agent }: { agent: Agent }) {
+export default function AgentCard({ agent, onStatus }: { agent: Agent; onStatus?: (id: string, status: string | null) => void }) {
   const connection = useConnectionState();
   const [state, setState] = useState(emptyCardState);
   const [loaded, setLoaded] = useState(false);
@@ -42,6 +42,9 @@ export default function AgentCard({ agent }: { agent: Agent }) {
   const usage = highestUsage(state.usage, now);
   const unavailable = agent.config.kind === "custom" || (agent.config.kind === "codex" && agent.config.settings.codex_exec);
   const label = !connected ? "연결 끊김" : error ? "조회 실패" : !loaded ? "불러오는 중" : statusLabel(state.status);
+  useEffect(() => {
+    onStatus?.(agent.id, connected && loaded && !error ? state.status : null);
+  }, [agent.id, connected, loaded, error, state.status, onStatus]);
   return <article className="card agent-card" aria-label={`${agent.config.name} 상태`}>
     <div className="agent-card-header">
       <div className="agent-heading">

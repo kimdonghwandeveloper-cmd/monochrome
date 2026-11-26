@@ -216,6 +216,13 @@ impl Manager {
             } => {
                 validate(&mut config)?;
                 let mut running = self.running.lock().await;
+                let lookup = agent_id.clone();
+                if access(&self.db, move |c| repository::paused_prompt(c, &lookup))
+                    .await?
+                    .is_some()
+                {
+                    return Err("일시정지한 작업을 재개하거나 중지한 뒤 설정을 변경하세요".into());
+                }
                 retire(&mut running, &agent_id).await?;
                 let agent = access(&self.db, move |c| {
                     repository::save(c, &agent_id, &config, false)

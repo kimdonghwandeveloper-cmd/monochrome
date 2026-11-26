@@ -276,6 +276,15 @@ async fn pause_resume_preserves_session_and_rejects_duplicate_resume() {
         })
         .await
         .unwrap();
+    assert!(
+        manager
+            .request(Request::UpdateAgent {
+                agent_id: agent.id.clone(),
+                config: agent.config.clone()
+            })
+            .await
+            .is_err()
+    );
     let ResponseBody::History { events, .. } = manager
         .request(Request::AgentHistory {
             agent_id: agent.id.clone(),
@@ -399,6 +408,52 @@ async fn stop_paused_task_clears_resume_intent() {
         .await
         .unwrap();
     until(&mut rx, |b| matches!(b, AgentEventBody::Message {role, text} if role == "assistant" && text.trim() == "NEW_TASK")).await;
+    shutdown.send(true).unwrap();
+    manager.wait_stopped().await;
+}
+
+/// Windows 일시정지 응답 전에 CLI가 실행한 하위 프로세스까지 종료됐는지 확인한다.
+#[cfg(windows)]
+#[tokio::test]
+async fn pause_waits_for_child_process_cleanup() {
+    let (manager, agent, shutdown) = setup("custom-pause-child", true).await;
+    let root = temp_dir("custom-pause-child");
+    std::fs::write(root.join("child.ps1"), "Start-Sleep -Seconds 30").unwrap();
+    std::fs::write(root.join("echo.ps1"), r#"param([string]$value)
+$childPath = Join-Path $PSScriptRoot 'child.ps1'
+$child = Start-Process -FilePath powershell.exe -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile', '-NonInteractive', '-File', ('"' + $childPath + '"'))
+[Console]::WriteLine($child.Id)
+Start-Sleep -Seconds 30
+"#).unwrap();
+    let mut rx = manager.events.subscribe();
+    manager
+        .request(Request::SendPrompt {
+            agent_id: agent.id.clone(),
+            prompt: "child".into(),
+        })
+        .await
+        .unwrap();
+    let child = until(
+        &mut rx,
+        |body| matches!(body, AgentEventBody::Message { role, .. } if role == "assistant"),
+    )
+    .await;
+    let AgentEventBody::Message { text, .. } = child.body else {
+        unreachable!()
+    };
+    let pid: u32 = text.trim().parse().unwrap();
+    manager
+        .request(Request::PauseAgent { agent_id: agent.id })
+        .await
+        .unwrap();
+    let status = tokio::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &format!("if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}")])
+        .creation_flags(0x08000000)
+        .status().await.unwrap();
+    assert!(
+        status.success(),
+        "일시정지 응답 뒤에도 하위 프로세스가 남았습니다"
+    );
     shutdown.send(true).unwrap();
     manager.wait_stopped().await;
 }

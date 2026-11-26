@@ -1,4 +1,5 @@
 ﻿import { useEffect, useState } from "react";
+import { useCallback } from "react";
 import { Link } from "react-router-dom";
 import Page, { Placeholder } from "../components/Page";
 import AgentCard from "../components/AgentCard";
@@ -11,6 +12,21 @@ export default function DashboardPage() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
+  const [statuses, setStatuses] = useState<Record<string, string | null>>({});
+  const [pausing, setPausing] = useState(false);
+  const [pauseError, setPauseError] = useState("");
+  /** 카드가 보고한 실제 실행 상태를 모아 전체 일시정지 대상을 정한다. */
+  const trackStatus = useCallback((id: string, status: string | null) => {
+    setStatuses((old) => old[id] === status ? old : { ...old, [id]: status });
+  }, []);
+  const active = agents.filter((agent) => ["starting", "running", "waiting"].includes(statuses[agent.id] ?? ""));
+  /** 현재 실행 중인 카드만 일시정지하고 일부 실패도 이름과 함께 보고한다. */
+  async function pauseAll() {
+    setPausing(true); setPauseError("");
+    const results = await Promise.allSettled(active.map((agent) => daemon.request({ method: "pause_agent", agent_id: agent.id })));
+    setPauseError(results.flatMap((result, index) => result.status === "rejected" ? [`${active[index].config.name}: ${String(result.reason)}`] : []).join(" · "));
+    setPausing(false);
+  }
   useEffect(() => {
     if (connection.status !== "connected") return;
     let cancelled = false;
@@ -30,12 +46,13 @@ export default function DashboardPage() {
     return () => { cancelled = true; unsubscribe(); };
   }, [connection.status]);
   return <Page title="작업 현황" description="에이전트 상태와 현재 작업, 가장 높은 한도 창의 사용률을 확인합니다.">
-    <div className="dashboard-summary"><span className="muted">{loaded ? `연결된 에이전트 ${agents.length}개` : "에이전트 목록 확인 중"}</span><Link to="/agents/new">+ 에이전트 추가</Link></div>
+    <div className="dashboard-summary"><span className="muted">{loaded ? `연결된 에이전트 ${agents.length}개` : "에이전트 목록 확인 중"}</span><div className="actions"><button disabled={pausing || connection.status !== "connected" || !active.length} onClick={() => void pauseAll()}>{pausing ? "전체 일시정지 처리 중…" : "전체 일시정지"}</button><Link to="/agents/new">+ 에이전트 추가</Link></div></div>
     {connection.status !== "connected" && <p className="warning" role="status">데몬 연결을 기다립니다. 표시된 기록은 최신 상태가 아닐 수 있습니다.</p>}
     {error && <p className="error" role="alert">{error}</p>}
+    {pauseError && <p className="error" role="alert">전체 일시정지 일부 실패 · {pauseError}</p>}
     {!loaded && !error && <p className="muted">불러오는 중…</p>}
     {loaded && <div className="cards agent-cards">
-      {agents.map((agent) => <AgentCard key={agent.id} agent={agent} />)}
+      {agents.map((agent) => <AgentCard key={agent.id} agent={agent} onStatus={trackStatus} />)}
       <Link className="agent-add-card" to="/agents/new"><strong>+ 에이전트 추가</strong><span className="muted">{agents.length ? "설치된 CLI를 연결합니다" : "첫 에이전트를 연결해 작업을 시작하세요"}</span></Link>
     </div>}
     <Placeholder phase="Phase 4">활동 로그(4-3), 작업 보드(4-4), 승인 대기열(4-5), 터미널(4-6)</Placeholder>
