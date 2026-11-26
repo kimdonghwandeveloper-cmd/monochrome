@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use monochrome_shared::{
     ClientMessage, DaemonEvent, DaemonInfo, ErrorCode, Request, ResponseBody, ServerMessage,
 };
@@ -25,6 +25,8 @@ use crate::db;
 
 /// 서버 처리기들이 함께 쓰는 상태
 pub struct AppState {
+    /// 에이전트 프로세스와 설정 관리
+    pub agents: Arc<crate::agents::Manager>,
     /// 데이터베이스 연결
     pub db: Arc<Mutex<Connection>>,
     /// WebSocket 연결 토큰
@@ -51,7 +53,32 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/ws", get(ws_upgrade))
+        .route("/hooks/claude/{agent_id}", post(permission_hook))
         .with_state(state)
+}
+
+/// Claude 훅을 같은 실행 토큰으로 인증하고 사용자 승인 결과를 돌려준다
+async fn permission_hook(
+    State(state): State<Arc<AppState>>,
+    Path(agent_id): Path<String>,
+    headers: HeaderMap,
+    axum::Json(payload): axum::Json<serde_json::Value>,
+) -> Response {
+    let token = headers
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "));
+    if !token.is_some_and(|t| token_matches(t, &state.token)) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match state.agents.permission_hook(agent_id, payload).await {
+        Ok(value) => axum::Json(value).into_response(),
+        Err(_) => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({"error":"유효한 승인 세션이 아닙니다"})),
+        )
+            .into_response(),
+    }
 }
 
 /// 연결 토큰을 새로 만든다 (임의의 32바이트를 16진수 문자열로)
@@ -94,6 +121,7 @@ async fn ws_upgrade(
 async fn serve_socket(mut socket: WebSocket, state: Arc<AppState>) {
     tracing::info!("화면이 연결됨");
     let mut shutdown = state.shutdown.clone();
+    let mut events = state.agents.events.subscribe();
     let hello = ServerMessage::Event {
         event: DaemonEvent::Connected {
             version: state.info.version.clone(),
@@ -105,6 +133,15 @@ async fn serve_socket(mut socket: WebSocket, state: Arc<AppState>) {
 
     loop {
         tokio::select! {
+            event = events.recv() => {
+                match event {
+                    Ok(event) => if send(&mut socket, &ServerMessage::Event { event }).await.is_err() { break; },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = send(&mut socket, &ServerMessage::Error { id: None, code: ErrorCode::Internal, message: "이벤트 수신이 지연되었습니다. 세션 기록을 다시 불러오세요".into() }).await;
+                    }
+                    Err(_) => break,
+                }
+            }
             incoming = socket.recv() => {
                 let Some(Ok(message)) = incoming else { break };
                 let reply = match message {
@@ -153,6 +190,7 @@ async fn handle_request(state: &AppState, message: ClientMessage) -> ServerMessa
         Request::ListAgents => with_db(state, db::list_agents)
             .await
             .map(|agents| ResponseBody::Agents { agents }),
+        request => state.agents.request(request).await,
     };
     match body {
         Ok(body) => ServerMessage::Response { id, body },

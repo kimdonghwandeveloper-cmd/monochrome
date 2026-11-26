@@ -1,0 +1,196 @@
+//! 실제 모델을 호출하지 않고 사용자 정의 프로세스와 데몬 저장 경로를 검증한다.
+use monochrome_daemon::{agents::Manager, db};
+use monochrome_shared::*;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{broadcast, watch};
+
+/// 테스트 산출물을 이 워크트리의 target 아래에만 만든다
+fn temp_dir(name: &str) -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+/// 프롬프트를 코드로 해석하지 않는 테스트용 명령 파일을 만든다
+fn command(root: &std::path::Path, sleep: bool) -> Vec<String> {
+    if cfg!(windows) {
+        let path = root.join("echo.ps1");
+        let script = if sleep {
+            "param([string]$value)\n[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n[Console]::WriteLine($value)\nStart-Sleep -Seconds 30"
+        } else {
+            "param([string]$value)\n[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n[Console]::WriteLine($value)"
+        };
+        std::fs::write(&path, script).unwrap();
+        vec![
+            "powershell.exe".into(),
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-ExecutionPolicy".into(),
+            "Bypass".into(),
+            "-File".into(),
+            path.display().to_string(),
+            "{prompt}".into(),
+        ]
+    } else {
+        let path = root.join("echo.sh");
+        std::fs::write(
+            &path,
+            if sleep {
+                "printf '%s\\n' \"$1\"\nsleep 30"
+            } else {
+                "printf '%s\\n' \"$1\""
+            },
+        )
+        .unwrap();
+        vec!["sh".into(), path.display().to_string(), "{prompt}".into()]
+    }
+}
+
+/// 새 DB와 런타임에 사용자 정의 연결을 등록한다
+async fn setup(name: &str, sleep: bool) -> (Manager, Agent, watch::Sender<bool>) {
+    let root = temp_dir(name);
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    db::migrate(&mut conn).unwrap();
+    let (tx, rx) = watch::channel(false);
+    let manager = Manager::new(Arc::new(Mutex::new(conn)), root.clone(), rx);
+    let config = AgentConfig {
+        kind: AgentKind::Custom,
+        name: "echo".into(),
+        settings: AgentSettings {
+            cwd: root.display().to_string(),
+            ..Default::default()
+        },
+        command: command(&root, sleep),
+    };
+    let ResponseBody::Agent { agent } =
+        manager.request(Request::AddAgent { config }).await.unwrap()
+    else {
+        panic!("등록 응답 누락")
+    };
+    (manager, agent, tx)
+}
+
+/// 시간 제한 안에 조건에 맞는 세션 이벤트를 찾는다
+async fn until(
+    rx: &mut broadcast::Receiver<DaemonEvent>,
+    pred: impl Fn(&AgentEventBody) -> bool,
+) -> AgentEvent {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let DaemonEvent::AgentEvent { event } = rx.recv().await.unwrap() {
+                if pred(&event.body) {
+                    return event;
+                }
+            }
+        }
+    })
+    .await
+    .expect("프로세스 이벤트 시간 초과")
+}
+
+/// 따옴표·셸 메타문자·한글이 인자 그대로 전달되며 종료 결과가 DB에 남는지 확인한다
+#[tokio::test]
+async fn custom_prompt_is_an_argument_and_history_is_persisted() {
+    let (manager, agent, shutdown) = setup("custom-argument", false).await;
+    let mut rx = manager.events.subscribe();
+    let prompt = "한글 \" & echo SHOULD_NOT_RUN > injected.txt".to_string();
+    manager
+        .request(Request::SendPrompt {
+            agent_id: agent.id.clone(),
+            prompt: prompt.clone(),
+        })
+        .await
+        .unwrap();
+    let event = until(
+        &mut rx,
+        |body| matches!(body,AgentEventBody::Message{role,..} if role=="assistant"),
+    )
+    .await;
+    assert!(matches!(event.body,AgentEventBody::Message{text,..} if text.trim()==prompt));
+    until(&mut rx, |body| {
+        matches!(body, AgentEventBody::TurnCompleted { .. })
+    })
+    .await;
+    shutdown.send(true).unwrap();
+    manager.wait_stopped().await;
+    assert!(!temp_dir("custom-argument").join("injected.txt").exists());
+    // 종료 후에도 DB는 직접 열어 둔 테스트 런타임에서 읽을 수 있다.
+    let _ = shutdown.send(false);
+    let ResponseBody::History { events, .. } = manager
+        .request(Request::AgentHistory { agent_id: agent.id })
+        .await
+        .unwrap()
+    else {
+        panic!("기록 응답 누락")
+    };
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.body, AgentEventBody::TurnCompleted { failed: false, .. }))
+    );
+}
+
+/// 중복 지시·실행 중 삭제를 막고 중지 후 프로세스와 대기 상태를 정리한다
+#[tokio::test]
+async fn stop_rejects_concurrent_turn_and_allows_delete() {
+    let (manager, agent, _shutdown) = setup("custom-stop", true).await;
+    let mut rx = manager.events.subscribe();
+    manager
+        .request(Request::SendPrompt {
+            agent_id: agent.id.clone(),
+            prompt: "STARTED".into(),
+        })
+        .await
+        .unwrap();
+    until(
+        &mut rx,
+        |b| matches!(b,AgentEventBody::Message{role,..} if role=="assistant"),
+    )
+    .await;
+    assert!(
+        manager
+            .request(Request::SendPrompt {
+                agent_id: agent.id.clone(),
+                prompt: "duplicate".into()
+            })
+            .await
+            .is_err()
+    );
+    assert!(
+        manager
+            .request(Request::DeleteAgent {
+                agent_id: agent.id.clone()
+            })
+            .await
+            .is_err()
+    );
+    manager
+        .request(Request::StopAgent {
+            agent_id: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    until(
+        &mut rx,
+        |b| matches!(b,AgentEventBody::State{status} if status=="stopped"),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), manager.wait_stopped())
+        .await
+        .unwrap();
+    manager
+        .request(Request::DeleteAgent { agent_id: agent.id })
+        .await
+        .unwrap();
+    let ResponseBody::Integrations { agents } =
+        manager.request(Request::ListIntegrations).await.unwrap()
+    else {
+        panic!("목록 응답 누락")
+    };
+    assert!(agents.is_empty());
+}

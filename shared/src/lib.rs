@@ -11,6 +11,9 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+mod agents;
+pub use agents::*;
+
 /// 데몬이 stdout에 한 줄 JSON으로 쓰는 알림
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -28,7 +31,7 @@ pub enum DaemonStdout {
 }
 
 /// 화면이 데몬에 보내는 메시지
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ClientMessage {
     /// 요청 번호. 응답의 `id`에 같은 값이 돌아온다
@@ -38,7 +41,7 @@ pub struct ClientMessage {
 }
 
 /// 데몬에 보낼 수 있는 요청
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", rename_all = "snake_case")]
 #[ts(export)]
 pub enum Request {
@@ -48,6 +51,36 @@ pub enum Request {
     DaemonInfo,
     /// 등록된 에이전트 목록 조회
     ListAgents,
+    /// 설치·버전·로그인과 로컬 모델을 확인한다
+    DetectAgents,
+    /// 설정을 포함한 연결 목록
+    ListIntegrations,
+    /// 에이전트 등록
+    AddAgent { config: AgentConfig },
+    /// 에이전트 설정 변경 (실행 중에는 거부)
+    UpdateAgent {
+        agent_id: String,
+        config: AgentConfig,
+    },
+    /// 연결과 소속 기록 삭제 (실행 중에는 거부)
+    DeleteAgent { agent_id: String },
+    /// 지시 전송 또는 마지막 세션 재개
+    SendPrompt { agent_id: String, prompt: String },
+    /// 현재 턴 중지
+    StopAgent { agent_id: String },
+    /// 대기 중인 승인에 응답
+    ResolveApproval {
+        agent_id: String,
+        request_id: String,
+        allow: bool,
+    },
+    /// 마지막 세션의 이벤트·사용량 읽기
+    AgentHistory { agent_id: String },
+    /// PNG·JPEG·WebP 아이콘 업로드 (최대 2 MiB)
+    SetAgentIcon {
+        agent_id: String,
+        data_base64: Option<String>,
+    },
 }
 
 /// 데몬이 화면에 보내는 메시지
@@ -92,6 +125,21 @@ pub enum ResponseBody {
         /// 등록된 에이전트
         agents: Vec<AgentSummary>,
     },
+    /// 설치 확인 결과
+    Detection { results: Vec<Detection> },
+    /// 등록된 연결과 설정
+    Integrations { agents: Vec<Agent> },
+    /// 등록·변경 결과
+    Agent { agent: Agent },
+    /// 실행 요청 수락
+    Session { session_id: String },
+    /// 마지막 세션 기록
+    History {
+        events: Vec<AgentEvent>,
+        usage: Vec<UsageWindow>,
+    },
+    /// 삭제·중지·승인 응답
+    Ok,
 }
 
 /// 오류 종류
@@ -106,7 +154,7 @@ pub enum ErrorCode {
 }
 
 /// 데몬이 먼저 보내는 알림
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[ts(export)]
 pub enum DaemonEvent {
@@ -115,6 +163,10 @@ pub enum DaemonEvent {
         /// 데몬 버전
         version: String,
     },
+    /// 실행 중 받은 공통 이벤트 (DB에 기록된 뒤 전달)
+    AgentEvent { event: AgentEvent },
+    /// 연결 목록이 바뀜
+    AgentsChanged,
 }
 
 /// 데몬 정보

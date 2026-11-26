@@ -21,7 +21,7 @@ export type ConnectionState =
 type Pending = { resolve: (body: ResponseBody) => void; reject: (error: Error) => void };
 
 /** 요청을 보낸 뒤 응답을 기다리는 최대 시간 */
-const REQUEST_TIMEOUT_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 30_000;
 /** 연결이 끊겼을 때 다시 연결하기까지 기다리는 시간 */
 const RECONNECT_DELAY_MS = 2_000;
 
@@ -147,6 +147,12 @@ class DaemonClient {
   subscribe(listener: (state: ConnectionState) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** 세션 이벤트와 연결 목록 변경을 구독한다 */
+  subscribeEvents(listener: (event: DaemonEvent) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => { this.eventListeners.delete(listener); };
   }
 }
 

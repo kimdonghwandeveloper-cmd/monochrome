@@ -32,8 +32,15 @@ async fn start_server(name: &str) -> (u16, String, watch::Sender<bool>) {
     let conn = db::open(&paths.database_file()).unwrap();
     let token = server::new_token().unwrap();
     let (tx, rx) = watch::channel(false);
+    let db = Arc::new(Mutex::new(conn));
+    let agents = Arc::new(monochrome_daemon::agents::Manager::new(
+        db.clone(),
+        paths.root().to_path_buf(),
+        rx.clone(),
+    ));
     let state = Arc::new(AppState {
-        db: Arc::new(Mutex::new(conn)),
+        db,
+        agents,
         token: token.clone(),
         info: DaemonInfo {
             version: "test".into(),

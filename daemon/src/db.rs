@@ -99,6 +99,17 @@ const MIGRATIONS: &[&str] = &[
         updated_at INTEGER NOT NULL
     );
     "#,
+    // 버전 2: 에이전트 실행 이벤트 (승인·토큰·결과를 같은 세션에 보존)
+    r#"
+    CREATE TABLE agent_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        event_json TEXT NOT NULL
+    );
+    CREATE INDEX events_session ON agent_events(session_id, id);
+    UPDATE sessions SET status = 'stopped', ended_at = started_at
+        WHERE status IN ('starting', 'running', 'waiting');
+    "#,
 ];
 
 /// 최신 스키마 버전
@@ -184,6 +195,7 @@ mod tests {
         assert_eq!(
             tables,
             [
+                "agent_events",
                 "agents",
                 "messages",
                 "notifications",
