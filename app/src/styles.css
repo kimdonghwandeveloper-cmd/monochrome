@@ -251,3 +251,29 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 Consolas, "
 .execution-controls button { font-size: 12px; padding: 6px 10px; }
 .execution-controls form { display: grid; gap: 6px; margin-top: 10px; }
 .execution-note { font-size: 12px; margin: 6px 0; }
+
+/* 저장 기록과 실시간 이벤트를 함께 보여주는 활동 로그 */
+.activity-log { margin: 20px 0; min-width: 0; }
+.activity-heading, .activity-filters { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.activity-heading h2 { color: var(--text); margin-bottom: 4px; }
+.activity-heading p, .activity-count { font-size: 12px; }
+.activity-filters label { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.activity-filters select { max-width: 240px; width: auto; }
+.activity-list { max-height: 420px; overflow: auto; margin-top: 10px; border-top: 1px solid var(--border); }
+.activity-entry { border-bottom: 1px solid var(--border); font-size: 12px; }
+.activity-entry summary { display: grid; grid-template-columns: 85px 100px 80px minmax(0, 1fr); align-items: start; gap: 10px; padding: 10px 6px; cursor: pointer; }
+.activity-entry summary:hover { background: var(--bg-hover); }
+.activity-entry time, .activity-agent { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-title { overflow-wrap: anywhere; white-space: pre-wrap; }
+.activity-entry .tag { justify-self: start; padding: 0 6px; font-size: 11px; }
+.activity-shell { color: #93c5fd; }
+.activity-file { color: var(--ok); }
+.activity-failed .activity-title, .activity-error { color: var(--danger); }
+.activity-detail { padding: 8px 12px; background: var(--bg); }
+.activity-detail p { font-size: 11px; overflow-wrap: anywhere; }
+.activity-detail pre { max-height: 240px; overflow: auto; }
+.activity-empty { padding: 16px 6px; }
+@media (max-width: 1050px) {
+  .activity-entry summary { grid-template-columns: 85px minmax(0, 1fr) 80px; }
+  .activity-title { grid-column: 1 / -1; }
+}

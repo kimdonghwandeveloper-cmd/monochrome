@@ -8,4 +8,4 @@ export type DaemonEvent = { "kind": "connected",
 /**
  * 데몬 버전
  */
-version: string, } | { "kind": "agent_event", event: AgentEvent, } | { "kind": "agents_changed" };
+version: string, } | { "kind": "agent_event", event: AgentEvent, record_id: number, } | { "kind": "agents_changed" };

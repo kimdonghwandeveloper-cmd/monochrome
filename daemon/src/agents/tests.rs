@@ -314,3 +314,90 @@ fn paused_history_survives_recovery_and_resolves_approvals() {
     .unwrap();
     assert_eq!(repository::paused_prompt(&conn, &agent.id).unwrap(), None);
 }
+
+/// 모든 세션의 저장 순서·200건 제한·한글 잘림과 원본 보존을 확인한다.
+#[test]
+fn activity_history_is_bounded_ordered_and_preserves_original() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    crate::db::migrate(&mut conn).unwrap();
+    let config = AgentConfig {
+        kind: AgentKind::Claude,
+        name: "activity".into(),
+        command: vec![],
+        settings: AgentSettings {
+            cwd: crate::test_support::temp_dir("activity-history")
+                .display()
+                .to_string(),
+            ..Default::default()
+        },
+    };
+    let a = repository::save(&conn, "a", &config, true).unwrap();
+    let b = repository::save(&conn, "b", &config, true).unwrap();
+    let session_a = repository::session(&conn, &a).unwrap().0;
+    let session_b = repository::session(&conn, &b).unwrap().0;
+    let mut last_id = 0;
+    for index in 0..210 {
+        let agent = if index % 2 == 0 { &a } else { &b };
+        let session = if index % 2 == 0 {
+            &session_a
+        } else {
+            &session_b
+        };
+        last_id = repository::record(
+            &conn,
+            &AgentEvent {
+                agent_id: agent.id.clone(),
+                session_id: session.clone(),
+                at_ms: 1000,
+                body: AgentEventBody::Tool {
+                    name: "Write".into(),
+                    detail: "한글".repeat(5000),
+                },
+            },
+        )
+        .unwrap();
+    }
+    // 로그 대상이 아닌 본문을 뒤에 넣어도 최근 활동 순서는 유지돼야 한다.
+    repository::record(
+        &conn,
+        &AgentEvent {
+            agent_id: a.id.clone(),
+            session_id: session_a,
+            at_ms: 1000,
+            body: AgentEventBody::Message {
+                role: "assistant".into(),
+                text: "본문".into(),
+            },
+        },
+    )
+    .unwrap();
+    let entries = repository::activity(&conn).unwrap();
+    assert_eq!(entries.len(), 200);
+    assert_eq!(entries[0].id, last_id);
+    assert!(entries.windows(2).all(|pair| pair[0].id > pair[1].id));
+    assert!(entries.iter().all(|entry| entry.truncated));
+    let AgentEventBody::Tool { detail, .. } = &entries[0].event.body else {
+        panic!("도구 이벤트 누락")
+    };
+    assert!(detail.len() <= 8192);
+    assert!(!detail.contains('\u{fffd}'));
+    let raw: String = conn
+        .query_row(
+            "SELECT event_json FROM agent_events WHERE id=?1",
+            [last_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let raw: AgentEvent = serde_json::from_str(&raw).unwrap();
+    assert!(
+        matches!(raw.body, AgentEventBody::Tool { detail, .. } if detail == "한글".repeat(5000))
+    );
+    conn.execute("DELETE FROM agents WHERE id='b'", []).unwrap();
+    assert!(
+        repository::activity(&conn)
+            .unwrap()
+            .iter()
+            .all(|entry| entry.event.agent_id == "a")
+    );
+}

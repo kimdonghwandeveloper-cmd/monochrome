@@ -82,7 +82,7 @@ async fn until(
 ) -> AgentEvent {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let DaemonEvent::AgentEvent { event } = rx.recv().await.unwrap()
+            if let DaemonEvent::AgentEvent { event, .. } = rx.recv().await.unwrap()
                 && pred(&event.body)
             {
                 return event;
@@ -454,6 +454,47 @@ Start-Sleep -Seconds 30
         status.success(),
         "일시정지 응답 뒤에도 하위 프로세스가 남았습니다"
     );
+    shutdown.send(true).unwrap();
+    manager.wait_stopped().await;
+}
+
+/// 실시간 이벤트의 저장 id로 기록 조회와 중복 없이 짝지을 수 있는지 확인한다.
+#[tokio::test]
+async fn activity_snapshot_matches_live_record_id() {
+    let (manager, agent, shutdown) = setup("custom-activity-live", true).await;
+    let mut rx = manager.events.subscribe();
+    manager
+        .request(Request::SendPrompt {
+            agent_id: agent.id.clone(),
+            prompt: "ACTIVITY".into(),
+        })
+        .await
+        .unwrap();
+    let (id, live) = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let DaemonEvent::AgentEvent { event, record_id } = rx.recv().await.unwrap()
+                && matches!(&event.body, AgentEventBody::State { status } if status == "running")
+            {
+                break (record_id, event);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let ResponseBody::Activity { entries } =
+        manager.request(Request::ActivityHistory).await.unwrap()
+    else {
+        panic!("활동 응답 누락")
+    };
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.id == id && entry.event == live)
+    );
+    manager
+        .request(Request::StopAgent { agent_id: agent.id })
+        .await
+        .unwrap();
     shutdown.send(true).unwrap();
     manager.wait_stopped().await;
 }

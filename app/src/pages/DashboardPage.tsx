@@ -3,6 +3,7 @@ import { useCallback } from "react";
 import { Link } from "react-router-dom";
 import Page, { Placeholder } from "../components/Page";
 import AgentCard from "../components/AgentCard";
+import ActivityLog from "../components/ActivityLog";
 import { daemon, useConnectionState } from "../daemon";
 import type { Agent } from "../shared/Agent";
 
@@ -55,6 +56,7 @@ export default function DashboardPage() {
       {agents.map((agent) => <AgentCard key={agent.id} agent={agent} onStatus={trackStatus} />)}
       <Link className="agent-add-card" to="/agents/new"><strong>+ 에이전트 추가</strong><span className="muted">{agents.length ? "설치된 CLI를 연결합니다" : "첫 에이전트를 연결해 작업을 시작하세요"}</span></Link>
     </div>}
-    <Placeholder phase="Phase 4">활동 로그(4-3), 작업 보드(4-4), 승인 대기열(4-5), 터미널(4-6)</Placeholder>
+    {loaded && <ActivityLog agents={agents} />}
+    <Placeholder phase="Phase 4">작업 보드(4-4), 승인 대기열(4-5), 터미널(4-6)</Placeholder>
   </Page>;
 }

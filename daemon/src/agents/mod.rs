@@ -186,6 +186,9 @@ impl Manager {
                     access(&self.db, move |c| repository::history(c, &agent_id)).await?;
                 Ok(ResponseBody::History { events, usage })
             }
+            Request::ActivityHistory => Ok(ResponseBody::Activity {
+                entries: access(&self.db, repository::activity).await?,
+            }),
             Request::AddAgent { mut config } => {
                 validate(&mut config)?;
                 match config.kind {
@@ -509,8 +512,10 @@ impl Manager {
                 },
             };
             let stored = event.clone();
-            access(&self.db, move |c| repository::record(c, &stored)).await?;
-            let _ = self.events.send(DaemonEvent::AgentEvent { event });
+            let record_id = access(&self.db, move |c| repository::record(c, &stored)).await?;
+            let _ = self
+                .events
+                .send(DaemonEvent::AgentEvent { event, record_id });
             return Ok(ResponseBody::Ok);
         }
         Err(if pause {
@@ -620,8 +625,10 @@ impl Context {
             body,
         };
         let stored = event.clone();
-        access(&self.db, move |c| repository::record(c, &stored)).await?;
-        let _ = self.events.send(DaemonEvent::AgentEvent { event });
+        let record_id = access(&self.db, move |c| repository::record(c, &stored)).await?;
+        let _ = self
+            .events
+            .send(DaemonEvent::AgentEvent { event, record_id });
         Ok(())
     }
     /// 실행 상태와 사용자 지시를 기록한다

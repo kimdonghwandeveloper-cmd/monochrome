@@ -80,6 +80,8 @@ pub enum Request {
     },
     /// 마지막 세션의 이벤트·사용량 읽기
     AgentHistory { agent_id: String },
+    /// 모든 세션의 최근 활동 최대 200건을 읽는다
+    ActivityHistory,
     /// PNG·JPEG·WebP 아이콘 업로드 (최대 2 MiB)
     SetAgentIcon {
         agent_id: String,
@@ -142,6 +144,8 @@ pub enum ResponseBody {
         events: Vec<AgentEvent>,
         usage: Vec<UsageWindow>,
     },
+    /// 저장 순서 내림차순의 최근 활동
+    Activity { entries: Vec<ActivityEntry> },
     /// 삭제·중지·승인 응답
     Ok,
 }
@@ -168,7 +172,12 @@ pub enum DaemonEvent {
         version: String,
     },
     /// 실행 중 받은 공통 이벤트 (DB에 기록된 뒤 전달)
-    AgentEvent { event: AgentEvent },
+    AgentEvent {
+        event: AgentEvent,
+        // agent_events의 저장 순서. 같은 시각의 이벤트도 구분한다.
+        #[ts(type = "number")]
+        record_id: i64,
+    },
     /// 연결 목록이 바뀜
     AgentsChanged,
 }

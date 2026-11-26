@@ -112,7 +112,7 @@ pub fn session(conn: &Connection, agent: &Agent) -> rusqlite::Result<(String, Op
 }
 
 /// 이벤트와 상태·사용량·승인 알림을 한 트랜잭션으로 저장한다
-pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<()> {
+pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<i64> {
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO agent_events(session_id,event_json) VALUES(?1,?2)",
@@ -121,6 +121,7 @@ pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<()> {
             serde_json::to_string(event).map_err(json_error)?
         ],
     )?;
+    let record_id = tx.last_insert_rowid();
     match &event.body {
         AgentEventBody::Session { external_id } => {
             tx.execute(
@@ -177,7 +178,61 @@ pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<()> {
     {
         tx.execute("UPDATE notifications SET resolved_at=?2 WHERE session_id=?1 AND kind='approval' AND resolved_at IS NULL",params![event.session_id,event.at_ms])?;
     }
-    tx.commit()
+    tx.commit()?;
+    Ok(record_id)
+}
+
+/// 활동에 해당하는 이벤트만 표시 크기를 제한해 반환한다. 원본 DB 기록은 유지한다.
+pub fn activity_entry(id: i64, mut event: AgentEvent) -> Option<ActivityEntry> {
+    let mut truncated = false;
+    match &mut event.body {
+        AgentEventBody::Tool { name, detail } => {
+            truncated |= limit_activity_text(name, 256);
+            truncated |= limit_activity_text(detail, 8192);
+        }
+        AgentEventBody::Approval {
+            tool, input_json, ..
+        } => {
+            truncated |= limit_activity_text(tool, 256);
+            truncated |= limit_activity_text(input_json, 8192);
+        }
+        AgentEventBody::Error { message } => truncated |= limit_activity_text(message, 8192),
+        AgentEventBody::TurnCompleted { usage_json, .. } => {
+            truncated |= limit_activity_text(usage_json, 8192)
+        }
+        AgentEventBody::State { .. }
+        | AgentEventBody::Paused
+        | AgentEventBody::ApprovalResolved { .. } => {}
+        _ => return None,
+    }
+    Some(ActivityEntry {
+        id,
+        event,
+        truncated,
+    })
+}
+
+/// UTF-8 문자의 중간을 자르지 않고 활동 표시 문자열의 바이트 수를 제한한다.
+fn limit_activity_text(text: &mut String, limit: usize) -> bool {
+    if text.len() <= limit {
+        return false;
+    }
+    let mut boundary = limit;
+    while !text.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    text.truncate(boundary);
+    true
+}
+
+/// 에이전트의 모든 세션에서 최근 활동 200건을 저장 순서로 읽는다.
+pub fn activity(conn: &Connection) -> rusqlite::Result<Vec<ActivityEntry>> {
+    conn.prepare("SELECT id,event_json FROM agent_events WHERE json_extract(event_json,'$.body.type') IN ('tool','approval','approval_resolved','error','state','paused','turn_completed') ORDER BY id DESC LIMIT 200")?
+        .query_map([], |row| {
+            let event: String = row.get(1)?;
+            let event = serde_json::from_str(&event).map_err(json_error)?;
+            activity_entry(row.get(0)?, event).ok_or(rusqlite::Error::InvalidQuery)
+        })?.collect()
 }
 
 /// 마지막 세션이 일시정지 중일 때만 재개할 사용자 지시를 돌려준다.

@@ -155,3 +155,13 @@ pub struct AgentEvent {
     pub at_ms: i64,
     pub body: AgentEventBody,
 }
+
+/// 활동 로그의 저장 순서와 표시용 이벤트. 긴 본문은 로그 응답에서만 제한한다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ActivityEntry {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub event: AgentEvent,
+    pub truncated: bool,
+}
