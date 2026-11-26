@@ -184,6 +184,7 @@ impl ApprovalDecision {
 }
 
 /// 아직 처리하지 않은 승인 알림. 알림 id로 이전 요청의 재사용을 막는다.
+/// session_scope가 None이면 한 번 승인·거부만 제공한다.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct PendingApproval {
@@ -196,6 +197,5 @@ pub struct PendingApproval {
     pub input_json: String,
     #[ts(type = "number")]
     pub created_at_ms: i64,
-    /// 반복 승인 가능 범위. None이면 한 번 승인·거부만 제공한다.
     pub session_scope: Option<String>,
 }
