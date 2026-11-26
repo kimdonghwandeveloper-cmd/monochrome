@@ -185,6 +185,7 @@
 - **4-4.** 작업 보드를 만든다: 대기, 진행 중, 검토, 완료. 카드를 끌어서 담당 에이전트를 바꿀 수 있다.
   - 구현·검증 기록: `feature/phase4-4-task-board`, `docs/phase4-4-review.md`. 4-1~4-3 변경을 포함하며 사용자 검토 대기다. 작업 등록·배정·실행과 상태 연동을 검증했으며 완료 판정·main 병합은 하지 않았다.
 - **4-5.** 승인 대기열을 만든다.
+  - 구현·검증 기록: `feature/phase4-5-approval-queue`, `docs/phase4-5-review.md`. 전체·에이전트별 대기열과 승인·거부·현재 CLI 세션의 항상 허용을 구현했다. CLI가 제공한 범위만 노출하며 사용자 검토 대기다. 완료 판정·main 병합은 하지 않았다.
   - 승인 요청 출처: Claude Code는 실행 스트림의 `control_request`(대안: `PermissionRequest` 훅), Codex는 `app-server`의 `item/*/requestApproval`.
   - Codex는 승인과 샌드박스가 별개다. 승인해도 샌드박스가 막으면 실패하므로 두 설정을 함께 다룬다.
   - 앱에서 승인, 거부, 항상 허용을 처리한다.
