@@ -18,14 +18,14 @@ export default function ActivityLog({ agents }: { agents: Agent[] }) {
     if (connection.status !== "connected") return;
     let cancelled = false;
     let ready = false;
-    const buffered: ActivityEntry[] = [];
+    let buffered: ActivityEntry[] = [];
     setLoading(true); setError("");
     const unsubscribe = daemon.subscribeEvents((event) => {
       if (event.kind === "agents_changed") { setRevision((old) => old + 1); return; }
       if (event.kind !== "agent_event") return;
       const entry = liveActivity(event.record_id, event.event);
       if (!entry) return;
-      if (!ready) { buffered.push(entry); if (buffered.length > ACTIVITY_LIMIT) buffered.shift(); }
+      if (!ready) buffered = mergeActivities(buffered, [entry]);
       else setEntries((old) => mergeActivities(old, [entry]));
     });
     void daemon.request({ method: "activity_history" }).then((body) => {
