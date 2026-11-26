@@ -88,6 +88,7 @@ pub enum Request {
     PendingApprovals,
     /// 저장 알림 id가 일치하는 요청에만 응답한다.
     ResolveQueuedApproval {
+        #[ts(type = "number")]
         approval_id: i64,
         decision: ApprovalDecision,
     },
@@ -151,8 +152,6 @@ pub enum ServerMessage {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[ts(export)]
 pub enum ResponseBody {
-    /// 최신 승인 대기열.
-    Approvals { approvals: Vec<PendingApproval> },
     /// `ping`의 응답
     Pong,
     /// `daemon_info`의 응답
@@ -181,6 +180,8 @@ pub enum ResponseBody {
     Tasks { tasks: Vec<Task> },
     /// 저장한 작업
     Task { task: Task },
+    /// 최신 승인 대기열.
+    Approvals { approvals: Vec<PendingApproval> },
     /// 삭제·중지·승인 응답
     Ok,
 }
