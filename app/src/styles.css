@@ -221,7 +221,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 Consolas, "
 
 /* 작업 현황의 실시간 에이전트 카드 */
 .dashboard-summary { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
-.agent-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); align-items: stretch; }
+.agent-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); align-items: stretch; }
 .agent-card { min-width: 0; display: flex; flex-direction: column; gap: 16px; }
 .agent-card-header { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 10px; }
 .agent-card .agent-heading { min-width: 0; flex: 1; }

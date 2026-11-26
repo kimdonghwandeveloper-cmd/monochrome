@@ -56,7 +56,7 @@ export default function AgentCard({ agent }: { agent: Agent }) {
     <div className="agent-limit">
       {agent.config.kind === "ollama" ? <p className="muted">로컬 · 한도 없음</p> : unavailable ? <p className="muted">사용량 출처 없음</p> : !loaded || error ? <p className="muted">사용량 확인 전</p> : usage ? <>
         <div className="agent-limit-label"><span>{usage.label}</span><strong>{usage.used_percent.toFixed(1)}% 사용</strong></div>
-        <meter min={0} max={100} value={Math.min(100, usage.used_percent)} aria-label={`${usage.label} 사용률`} />
+        <meter min={0} max={100} low={80} high={95} optimum={0} value={Math.min(100, usage.used_percent)} aria-label={`${usage.label} 사용률`} />
         <p className="muted usage-note">가장 높은 한도 창 · 마지막 수집값{!connected ? " · 연결 끊김" : ""}</p>
         <p className="muted usage-note">{usage.resets_at_ms !== null ? `${usage.resets_at_ms <= now ? "초기화 시각 지남" : "초기화"} · ${new Date(usage.resets_at_ms).toLocaleString()}` : "초기화 시각 미확인"}</p>
       </> : <p className="muted">사용량 확인 전</p>}
