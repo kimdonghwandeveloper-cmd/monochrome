@@ -165,3 +165,37 @@ pub struct ActivityEntry {
     pub event: AgentEvent,
     pub truncated: bool,
 }
+
+/// 한 번 승인·거부 또는 현재 CLI 세션에 한정한 반복 승인.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ApprovalDecision {
+    Allow,
+    Deny,
+    AllowSession,
+}
+
+impl ApprovalDecision {
+    /// 세션 승인도 현재 요청에는 허용 응답을 전달한다.
+    pub fn allowed(self) -> bool {
+        self != Self::Deny
+    }
+}
+
+/// 아직 처리하지 않은 승인 알림. 알림 id로 이전 요청의 재사용을 막는다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PendingApproval {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub agent_id: String,
+    pub session_id: String,
+    pub request_id: String,
+    pub tool: String,
+    pub input_json: String,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+    /// 반복 승인 가능 범위. None이면 한 번 승인·거부만 제공한다.
+    pub session_scope: Option<String>,
+}

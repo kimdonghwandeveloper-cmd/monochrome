@@ -65,6 +65,7 @@ export default function AgentCard({ agent, onStatus }: { agent: Agent; onStatus?
         <p className="muted usage-note">{usage.resets_at_ms !== null ? `${usage.resets_at_ms <= now ? "초기화 시각 지남" : "초기화"} · ${new Date(usage.resets_at_ms).toLocaleString()}` : "초기화 시각 미확인"}</p>
       </> : <p className="muted">사용량 확인 전</p>}
     </div>
+    {Object.keys(state.approvals).length > 0 && <p><a href="#approval-queue">승인 대기열에서 처리 · {Object.keys(state.approvals).length}건</a></p>}
     <AgentExecutionControls agent={agent} status={state.status} ready={connected && loaded && !error} />
   </article>;
 }

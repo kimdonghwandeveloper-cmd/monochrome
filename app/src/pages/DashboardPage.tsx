@@ -5,6 +5,7 @@ import Page, { Placeholder } from "../components/Page";
 import AgentCard from "../components/AgentCard";
 import ActivityLog from "../components/ActivityLog";
 import TaskBoard from "../components/TaskBoard";
+import ApprovalQueue from "../components/ApprovalQueue";
 import { daemon, useConnectionState } from "../daemon";
 import type { Agent } from "../shared/Agent";
 
@@ -53,12 +54,13 @@ export default function DashboardPage() {
     {error && <p className="error" role="alert">{error}</p>}
     {pauseError && <p className="error" role="alert">전체 일시정지 일부 실패 · {pauseError}</p>}
     {!loaded && !error && <p className="muted">불러오는 중…</p>}
+    {loaded && <ApprovalQueue agents={agents} />}
     {loaded && <div className="cards agent-cards">
       {agents.map((agent) => <AgentCard key={agent.id} agent={agent} onStatus={trackStatus} />)}
       <Link className="agent-add-card" to="/agents/new"><strong>+ 에이전트 추가</strong><span className="muted">{agents.length ? "설치된 CLI를 연결합니다" : "첫 에이전트를 연결해 작업을 시작하세요"}</span></Link>
     </div>}
     {loaded && <TaskBoard agents={agents} agentStatuses={statuses} />}
     {loaded && <ActivityLog agents={agents} />}
-    <Placeholder phase="Phase 4">승인 대기열(4-5), 터미널(4-6)</Placeholder>
+    <Placeholder phase="Phase 4">터미널(4-6)</Placeholder>
   </Page>;
 }

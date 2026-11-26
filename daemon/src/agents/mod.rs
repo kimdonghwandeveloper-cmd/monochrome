@@ -4,7 +4,7 @@ mod process_group;
 pub mod protocol;
 
 use crate::repository::{self, Database, access};
-use crate::tasks;
+use crate::{approvals, tasks};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use monochrome_shared::*;
 use protocol::{AgentAdapter, Claude, Codex, CodexExec};
@@ -33,7 +33,8 @@ enum Control {
     },
     Approval {
         id: String,
-        allow: bool,
+        decision: ApprovalDecision,
+        notification_id: i64,
         reply: oneshot::Sender<Result<(), String>>,
     },
     Shutdown(oneshot::Sender<()>),
@@ -49,7 +50,7 @@ struct Running {
 /// HTTP 훅 응답을 기다리는 승인 요청
 struct HookPending {
     agent_id: String,
-    reply: oneshot::Sender<bool>,
+    reply: oneshot::Sender<ApprovalDecision>,
 }
 type HookWaiters = Arc<Mutex<HashMap<String, HookPending>>>;
 
@@ -153,7 +154,7 @@ impl Manager {
         .await?;
         drop(running);
         let mut shutdown = self.shutdown.clone();
-        let allow = tokio::select! {r=rx=>r.unwrap_or(false),_=tokio::time::sleep(Duration::from_secs(120))=>false,_=shutdown.changed()=>false};
+        let decision = tokio::select! {r=rx=>r.unwrap_or(ApprovalDecision::Deny),_=tokio::time::sleep(Duration::from_secs(120))=>ApprovalDecision::Deny,_=shutdown.changed()=>ApprovalDecision::Deny};
         if self.hooks.lock().await.remove(&request_id).is_some() {
             let _ = ctx
                 .emit(AgentEventBody::ApprovalResolved {
@@ -162,9 +163,17 @@ impl Manager {
                 })
                 .await;
         }
-        Ok(
-            json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":if allow {json!({"behavior":"allow","updatedInput":payload["tool_input"]})}else{json!({"behavior":"deny","message":"사용자가 거부했거나 대기 시간이 지났습니다"})}}}),
-        )
+        let mut response = if decision.allowed() {
+            json!({"behavior":"allow","updatedInput":payload["tool_input"]})
+        } else {
+            json!({"behavior":"deny","message":"사용자가 거부했거나 대기 시간이 지났습니다"})
+        };
+        if decision == ApprovalDecision::AllowSession {
+            response["updatedPermissions"] = protocol::claude_session_permission(
+                payload["tool_name"].as_str().unwrap_or("tool"),
+            );
+        }
+        Ok(json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":response}}))
     }
 
     /// Phase 3 요청을 수행한다. 변경 요청은 실행 맵 잠금으로 직렬화한다.
@@ -173,6 +182,18 @@ impl Manager {
             return Err("데몬이 종료 중입니다".into());
         }
         match request {
+            Request::PendingApprovals => Ok(ResponseBody::Approvals {
+                approvals: access(&self.db, approvals::pending).await?,
+            }),
+            Request::ResolveQueuedApproval {
+                approval_id,
+                decision,
+            } => {
+                let item = access(&self.db, move |conn| approvals::get(conn, approval_id))
+                    .await
+                    .map_err(|_| "이미 처리되었거나 종료된 승인 요청입니다".to_string())?;
+                self.resolve_approval(item, decision).await
+            }
             Request::DetectAgents => {
                 let results = detection::detect().await;
                 let records = results.clone();
@@ -351,47 +372,23 @@ impl Manager {
                 request_id,
                 allow,
             } => {
-                let mut hooks = self.hooks.lock().await;
-                if let Some(h) = hooks.get(&request_id) {
-                    if h.agent_id != agent_id {
-                        return Err("다른 에이전트의 승인 요청입니다".into());
-                    }
-                    let lookup = agent_id.clone();
-                    let agent = access(&self.db, move |c| repository::get(c, &lookup)).await?;
-                    let source = agent.clone();
-                    let (session, _) =
-                        access(&self.db, move |c| repository::session(c, &source)).await?;
-                    let ctx = Context {
-                        db: self.db.clone(),
-                        events: self.events.clone(),
-                        agent,
-                        session,
-                        hooks: self.hooks.clone(),
-                        hook_endpoint: None,
-                    };
-                    ctx.emit(AgentEventBody::ApprovalResolved {
-                        request_id: request_id.clone(),
-                        allow,
-                    })
-                    .await?;
-                    let h = hooks.remove(&request_id).unwrap();
-                    let _ = h.reply.send(allow);
-                    return Ok(ResponseBody::Ok);
-                }
-                drop(hooks);
-                let running = self.running.lock().await;
-                let h = running.get(&agent_id).ok_or("실행 중인 세션이 없습니다")?;
-                let (tx, rx) = oneshot::channel();
-                h.tx.send(Control::Approval {
-                    id: request_id,
-                    allow,
-                    reply: tx,
+                let item = access(&self.db, move |conn| {
+                    approvals::pending(conn)?
+                        .into_iter()
+                        .find(|item| item.agent_id == agent_id && item.request_id == request_id)
+                        .ok_or(rusqlite::Error::QueryReturnedNoRows)
                 })
                 .await
-                .map_err(|_| "프로세스가 종료되었습니다")?;
-                rx.await
-                    .map_err(|_| "승인 응답 전 프로세스가 종료되었습니다")??;
-                Ok(ResponseBody::Ok)
+                .map_err(|_| "이미 처리되었거나 없는 승인 요청입니다".to_string())?;
+                self.resolve_approval(
+                    item,
+                    if allow {
+                        ApprovalDecision::Allow
+                    } else {
+                        ApprovalDecision::Deny
+                    },
+                )
+                .await
             }
             Request::SetAgentIcon {
                 agent_id,
@@ -459,6 +456,73 @@ impl Manager {
     /// 등록 목록 변경을 모든 연결에 알린다
     fn changed(&self) {
         let _ = self.events.send(DaemonEvent::AgentsChanged);
+    }
+
+    /// 실행 맵→훅 잠금 순서를 유지하고 알림 id·세션을 다시 확인한 뒤 응답한다.
+    async fn resolve_approval(
+        &self,
+        item: PendingApproval,
+        decision: ApprovalDecision,
+    ) -> Result<ResponseBody, String> {
+        let running = self.running.lock().await;
+        let h = running
+            .get(&item.agent_id)
+            .filter(|h| !h.tx.is_closed() && h.busy.load(Ordering::SeqCst))
+            .ok_or("실행 중인 승인 요청이 없습니다")?;
+        let notification_id = item.id;
+        let current = access(&self.db, move |conn| approvals::get(conn, notification_id))
+            .await
+            .map_err(|_| "이미 처리되었거나 종료된 승인 요청입니다".to_string())?;
+        if current != item {
+            return Err("승인 요청이 변경되었습니다. 목록을 새로고침하세요".into());
+        }
+        if decision == ApprovalDecision::AllowSession && current.session_scope.is_none() {
+            return Err("이 요청은 항상 허용을 지원하지 않습니다".into());
+        }
+        let mut hooks = self.hooks.lock().await;
+        if let Some(pending) = hooks.get(&item.request_id) {
+            if pending.agent_id != item.agent_id || pending.reply.is_closed() {
+                return Err("종료되었거나 다른 에이전트의 요청입니다".into());
+            }
+            let agent_id = item.agent_id.clone();
+            let agent = access(&self.db, move |conn| repository::get(conn, &agent_id)).await?;
+            access(&self.db, move |conn| {
+                approvals::remember_decision(conn, notification_id, decision)
+            })
+            .await?;
+            let ctx = Context {
+                db: self.db.clone(),
+                events: self.events.clone(),
+                agent,
+                session: item.session_id,
+                hooks: self.hooks.clone(),
+                hook_endpoint: None,
+            };
+            ctx.emit(AgentEventBody::ApprovalResolved {
+                request_id: item.request_id.clone(),
+                allow: decision.allowed(),
+            })
+            .await?;
+            let pending = hooks.remove(&item.request_id).unwrap();
+            pending
+                .reply
+                .send(decision)
+                .map_err(|_| "승인 대기 시간이 지났습니다")?;
+            return Ok(ResponseBody::Ok);
+        }
+        drop(hooks);
+        let (tx, rx) = oneshot::channel();
+        h.tx.send(Control::Approval {
+            id: item.request_id,
+            decision,
+            notification_id,
+            reply: tx,
+        })
+        .await
+        .map_err(|_| "프로세스가 종료되었습니다")?;
+        rx.await
+            .map_err(|_| "승인 응답 전 프로세스가 종료되었습니다")??;
+        Ok(ResponseBody::Ok)
     }
 
     /// 작업 보드의 명시적 변경을 모든 화면에 알린다.
@@ -1002,11 +1066,13 @@ async fn process(
                     let a=adapter.as_mut().ok_or("입력 어댑터가 없습니다")?;
                     write_json(stdin.as_mut().ok_or("stdin이 닫혔습니다")?,a.message(&role_prompt(&ctx.agent.config.settings,&prompt))?).await?;
                 }
-                Some(Control::Approval{id,allow,reply})=>{
+                Some(Control::Approval{id,decision,notification_id,reply})=>{
                     let answer=async{
-                        let value=adapter.as_mut().ok_or("승인 기능이 없습니다")?.approval(&id,allow)?;
+                        access(&ctx.db, move |conn| approvals::get(conn,notification_id)).await?;
+                        let value=adapter.as_mut().ok_or("승인 기능이 없습니다")?.approval_scoped(&id,decision)?;
                         write_json(stdin.as_mut().ok_or("stdin이 닫혔습니다")?,vec![value]).await?;
-                        ctx.emit(AgentEventBody::ApprovalResolved{request_id:id,allow}).await
+                        access(&ctx.db,move |conn| approvals::remember_decision(conn,notification_id,decision)).await?;
+                        ctx.emit(AgentEventBody::ApprovalResolved{request_id:id,allow:decision.allowed()}).await
                     }.await;
                     let _=reply.send(answer);
                 }

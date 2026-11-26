@@ -84,6 +84,13 @@ pub enum Request {
     AgentHistory { agent_id: String },
     /// 모든 세션의 최근 활동 최대 200건을 읽는다
     ActivityHistory,
+    /// 모든 에이전트의 미처리 승인 요청을 저장 순서로 읽는다.
+    PendingApprovals,
+    /// 저장 알림 id가 일치하는 요청에만 응답한다.
+    ResolveQueuedApproval {
+        approval_id: i64,
+        decision: ApprovalDecision,
+    },
     /// 작업 보드 조회
     ListTasks,
     /// 작업 생성
@@ -144,6 +151,8 @@ pub enum ServerMessage {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[ts(export)]
 pub enum ResponseBody {
+    /// 최신 승인 대기열.
+    Approvals { approvals: Vec<PendingApproval> },
     /// `ping`의 응답
     Pong,
     /// `daemon_info`의 응답

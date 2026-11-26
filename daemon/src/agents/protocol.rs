@@ -13,6 +13,13 @@ pub trait AgentAdapter: Send {
     fn receive(&mut self, value: &Value) -> Result<(Vec<AgentEventBody>, Vec<Value>), String>;
     /// 승인 요청에 대한 응답을 만든다
     fn approval(&mut self, id: &str, allow: bool) -> Result<Value, String>;
+    /// 반복 승인을 지원하지 않는 어댑터는 범위 확장 요청을 거부한다.
+    fn approval_scoped(&mut self, id: &str, decision: ApprovalDecision) -> Result<Value, String> {
+        if decision == ApprovalDecision::AllowSession {
+            return Err("이 실행 방식은 세션 승인을 지원하지 않습니다".into());
+        }
+        self.approval(id, decision.allowed())
+    }
     /// 턴 중단 요청. None이면 프로세스 종료와 세션 재개를 사용한다
     fn interrupt(&mut self) -> Option<Value>;
     /// 실행 없이 사용량을 조회할 수 있을 때 요청을 만든다
@@ -83,8 +90,7 @@ impl AgentAdapter for Claude {
                     .as_str()
                     .ok_or("Claude 승인 id 누락")?
                     .to_string();
-                self.pending
-                    .insert(id.clone(), v["request"]["input"].clone());
+                self.pending.insert(id.clone(), v["request"].clone());
                 out.push(AgentEventBody::Approval {
                     request_id: id,
                     tool: text(&v["request"]["tool_name"]),
@@ -135,18 +141,35 @@ impl AgentAdapter for Claude {
     }
     /// 요청 당시의 입력을 그대로 돌려주며 승인 또는 거부한다
     fn approval(&mut self, id: &str, allow: bool) -> Result<Value, String> {
-        let input = self
+        let request = self
             .pending
             .remove(id)
             .ok_or("이미 처리되었거나 없는 승인 요청입니다")?;
         let response = if allow {
-            json!({"behavior":"allow","updatedInput":input})
+            json!({"behavior":"allow","updatedInput":request["input"]})
         } else {
             json!({"behavior":"deny","message":"사용자가 거부했습니다"})
         };
         Ok(
             json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":response}}),
         )
+    }
+    /// 현재 도구만 세션 규칙에 추가하며 사용자 설정 파일에는 저장하지 않는다.
+    fn approval_scoped(&mut self, id: &str, decision: ApprovalDecision) -> Result<Value, String> {
+        let tool = self
+            .pending
+            .get(id)
+            .and_then(|request| request["tool_name"].as_str())
+            .unwrap_or("")
+            .to_string();
+        if decision == ApprovalDecision::AllowSession && tool.is_empty() {
+            return Err("승인할 도구 이름이 없습니다".into());
+        }
+        let mut value = self.approval(id, decision.allowed())?;
+        if decision == ApprovalDecision::AllowSession {
+            value["response"]["response"]["updatedPermissions"] = claude_session_permission(&tool);
+        }
+        Ok(value)
     }
     /// 확인되지 않은 중단 제어 대신 프로세스를 종료한다
     fn interrupt(&mut self) -> Option<Value> {
@@ -228,7 +251,7 @@ impl AgentAdapter for Codex {
                     });
                 } else {
                     let key = v["id"].to_string();
-                    self.pending.insert(key.clone(), v["id"].clone());
+                    self.pending.insert(key.clone(), v.clone());
                     out.push(AgentEventBody::Approval {
                         request_id: key,
                         tool: method.into(),
@@ -338,11 +361,34 @@ impl AgentAdapter for Codex {
     }
     /// JSON-RPC 서버 요청의 원래 id로 응답한다
     fn approval(&mut self, id: &str, allow: bool) -> Result<Value, String> {
-        let id = self
+        let request = self
             .pending
             .remove(id)
             .ok_or("이미 처리되었거나 없는 승인 요청입니다")?;
-        Ok(json!({"id":id,"result":{"decision":if allow{"accept"}else{"decline"}}}))
+        Ok(json!({"id":request["id"],"result":{"decision":if allow{"accept"}else{"decline"}}}))
+    }
+    /// CLI가 지원하는 경우에만 세션 승인 결정을 전달한다.
+    fn approval_scoped(&mut self, id: &str, decision: ApprovalDecision) -> Result<Value, String> {
+        let request = self
+            .pending
+            .get(id)
+            .ok_or("이미 처리되었거나 없는 승인 요청입니다")?;
+        if decision == ApprovalDecision::AllowSession
+            && request["params"]
+                .get("availableDecisions")
+                .is_some_and(|choices| {
+                    !choices
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(|item| item == "acceptForSession"))
+                })
+        {
+            return Err("CLI가 이 요청의 세션 승인을 제공하지 않습니다".into());
+        }
+        let mut value = self.approval(id, decision.allowed())?;
+        if decision == ApprovalDecision::AllowSession {
+            value["result"]["decision"] = json!("acceptForSession");
+        }
+        Ok(value)
     }
     /// 실행 중인 턴을 중단하며 스레드는 유지한다
     fn interrupt(&mut self) -> Option<Value> {
@@ -416,6 +462,11 @@ impl AgentAdapter for CodexExec {
 /// JSON 문자열을 표시용 문자열로 읽는다
 fn text(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
+}
+
+/// 지정한 Claude 도구를 현재 프로세스 세션에서만 허용하는 규칙을 만든다.
+pub fn claude_session_permission(tool: &str) -> Value {
+    json!([{"type":"addRules","rules":[{"toolName":tool}],"behavior":"allow","destination":"session"}])
 }
 
 /// 계정별 창 길이를 보존하여 Codex 한도를 읽는다

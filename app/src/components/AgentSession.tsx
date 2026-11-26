@@ -5,6 +5,7 @@ import type { AgentEvent } from "../shared/AgentEvent";
 import type { AgentEventBody } from "../shared/AgentEventBody";
 import type { UsageWindow } from "../shared/UsageWindow";
 import AgentExecutionControls from "./AgentExecutionControls";
+import ApprovalQueue from "./ApprovalQueue";
 
 /** 기록 조회와 실시간 수신이 겹치면 동일 이벤트를 한 번만 표시한다 */
 function mergeEvents(a: AgentEvent[], b: AgentEvent[]): AgentEvent[] {
@@ -34,7 +35,6 @@ export default function AgentSession({ agent }: { agent: Agent }) {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [usage, setUsage] = useState<UsageWindow[]>([]);
   const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
   const [loaded, setLoaded] = useState(false);
   /** 저장된 기록을 재조회해 재연결·수신 지연을 복구한다 */
   async function load() {
@@ -64,23 +64,15 @@ export default function AgentSession({ agent }: { agent: Agent }) {
     if (b.type === "turn_completed") { status = b.failed ? "failed" : "idle"; approvals.clear(); }
     if (b.type === "paused") { status = "paused"; approvals.clear(); }
   }
-  /** 지시 전송·중지·승인 요청의 오류를 화면에 표시한다 */
-  async function act(work: () => Promise<unknown>) {
-    setPending(true); setError("");
-    try { await work(); } catch (e) { setError(String(e)); } finally { setPending(false); }
-  }
   return <section className="agent-session" aria-label={`${agent.config.name} 세션`}>
-    <div className="actions"><span className="tag">{status}</span><button disabled={pending} onClick={() => void load()}>기록 새로고침</button></div>
+    <div className="actions"><span className="tag">{status}</span><button onClick={() => void load()}>기록 새로고침</button></div>
+    <ApprovalQueue agents={[agent]} agentId={agent.id} />
     <div className="usage-windows">{agent.config.kind === "ollama" ? "사용량 한도 없음" : agent.config.kind === "custom" || agent.config.settings.codex_exec ? "사용량 출처: 없음" : usage.length ? usage.map((w) => <div key={`${w.source}:${w.label}`}>
       <span>{w.label} ({w.window_minutes ?? "?"}분): {w.used_percent.toFixed(1)}%</span>
       <span className="muted"> · 초기화 {w.resets_at_ms ? new Date(w.resets_at_ms).toLocaleString() : "미확인"} · 마지막 수집값</span>
     </div>) : "사용량 확인 전"}</div>
     <div className="session-log" aria-label="세션 기록">{events.filter((e) => describe(e.body)).map((e, i) => <pre key={i} className={e.body.type === "error" ? "error" : ""}>{describe(e.body)}</pre>)}{!events.length && <p className="muted">아직 실행 기록이 없습니다.</p>}</div>
-    {Array.from(approvals.values()).map((a) => <div className="approval" key={a.request_id}>
-      <strong>승인 필요 · {a.tool}</strong><pre>{a.input_json}</pre>
-      <div className="actions"><button disabled={pending} onClick={() => void act(() => daemon.request({ method: "resolve_approval", agent_id: agent.id, request_id: a.request_id, allow: true }))}>허용</button><button disabled={pending} onClick={() => void act(() => daemon.request({ method: "resolve_approval", agent_id: agent.id, request_id: a.request_id, allow: false }))}>거부</button></div>
-    </div>)}
-    <AgentExecutionControls agent={agent} status={status} ready={connection.status === "connected" && loaded && !pending} />
+    <AgentExecutionControls agent={agent} status={status} ready={connection.status === "connected" && loaded} />
     {error && <p className="error" role="alert">{error}</p>}
   </section>;
 }

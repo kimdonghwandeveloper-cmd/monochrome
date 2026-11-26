@@ -154,7 +154,7 @@ pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<i64> {
         AgentEventBody::ApprovalResolved { request_id, .. } => {
             tx.execute("UPDATE notifications SET resolved_at=?3 WHERE session_id=?1 AND json_extract(payload_json,'$.request_id')=?2 AND resolved_at IS NULL",params![event.session_id,request_id,event.at_ms])?;
             tx.execute(
-                "UPDATE sessions SET status='running' WHERE id=?1",
+                "UPDATE sessions SET status=CASE WHEN EXISTS(SELECT 1 FROM notifications WHERE session_id=?1 AND kind='approval' AND resolved_at IS NULL) THEN 'waiting' ELSE 'running' END WHERE id=?1",
                 [&event.session_id],
             )?;
         }

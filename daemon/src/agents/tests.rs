@@ -9,6 +9,171 @@ fn fixture(source: &str) -> Vec<Value> {
         .collect()
 }
 
+/// 항상 허용이 세션에만 적용되고 입력·원래 RPC id·제공된 결정 목록을 보존한다.
+#[test]
+fn scoped_permissions_use_native_session_decisions() {
+    let mut claude = Claude::new();
+    let request = json!({"type":"control_request","request_id":"session","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"라면.txt","content":"국물"}}});
+    claude.receive(&request).unwrap();
+    let answer = claude
+        .approval_scoped("session", ApprovalDecision::AllowSession)
+        .unwrap();
+    assert_eq!(
+        answer["response"]["response"]["updatedInput"],
+        request["request"]["input"]
+    );
+    assert_eq!(
+        answer["response"]["response"]["updatedPermissions"],
+        json!([{"type":"addRules","rules":[{"toolName":"Write"}],"behavior":"allow","destination":"session"}])
+    );
+    assert!(
+        claude
+            .approval_scoped("session", ApprovalDecision::AllowSession)
+            .is_err()
+    );
+    for tool in [
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+    ] {
+        let mut codex = Codex::new(AgentSettings::default(), None);
+        codex
+            .receive(&json!({"id":0,"method":tool,"params":{}}))
+            .unwrap();
+        let answer = codex
+            .approval_scoped("0", ApprovalDecision::AllowSession)
+            .unwrap();
+        assert_eq!(
+            answer,
+            json!({"id":0,"result":{"decision":"acceptForSession"}})
+        );
+        codex.receive(&json!({"id":"limited","method":tool,"params":{"availableDecisions":["accept","decline"]}})).unwrap();
+        assert!(
+            codex
+                .approval_scoped("\"limited\"", ApprovalDecision::AllowSession)
+                .is_err()
+        );
+        assert_eq!(
+            codex
+                .approval_scoped("\"limited\"", ApprovalDecision::Deny)
+                .unwrap()["result"]["decision"],
+            "decline"
+        );
+    }
+}
+
+/// 실제 HTTP 훅 대기와 대기열의 응답을 연결하고 중복 응답·읽기 전용 확장을 막는다.
+#[tokio::test]
+async fn queued_hook_decisions_and_stale_requests() {
+    let root = crate::test_support::temp_dir("queued-hook-decisions");
+    let conn = crate::db::open(&root.join("test.db")).unwrap();
+    let agent = repository::save(
+        &conn,
+        "hook",
+        &AgentConfig {
+            kind: AgentKind::Claude,
+            name: "훅".into(),
+            command: vec![],
+            settings: AgentSettings {
+                cwd: root.display().to_string(),
+                claude_hook: true,
+                ..Default::default()
+            },
+        },
+        false,
+    )
+    .unwrap();
+    let (session, _) = repository::session(&conn, &agent).unwrap();
+    repository::record(
+        &conn,
+        &AgentEvent {
+            agent_id: agent.id.clone(),
+            session_id: session,
+            at_ms: 1,
+            body: AgentEventBody::Session {
+                external_id: "external".into(),
+            },
+        },
+    )
+    .unwrap();
+    let (shutdown, rx) = watch::channel(false);
+    let manager = Arc::new(Manager::new(
+        Arc::new(std::sync::Mutex::new(conn)),
+        root,
+        rx,
+    ));
+    let (tx, _controls) = mpsc::channel(4);
+    manager.running.lock().await.insert(
+        agent.id.clone(),
+        Running {
+            tx,
+            busy: Arc::new(AtomicBool::new(true)),
+            task: tokio::spawn(async {}),
+        },
+    );
+    for decision in [
+        ApprovalDecision::Allow,
+        ApprovalDecision::Deny,
+        ApprovalDecision::AllowSession,
+    ] {
+        let mut events = manager.events.subscribe();
+        let service = manager.clone();
+        let hook = tokio::spawn(async move {
+            service.permission_hook("hook".into(), json!({"hook_event_name":"PermissionRequest","session_id":"external","tool_name":"Write","tool_input":{"file_path":"test.txt","content":"라면"}})).await.unwrap()
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if matches!(
+                    events.recv().await.unwrap(),
+                    DaemonEvent::AgentEvent {
+                        event: AgentEvent {
+                            body: AgentEventBody::Approval { .. },
+                            ..
+                        },
+                        ..
+                    }
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let ResponseBody::Approvals { approvals } =
+            manager.request(Request::PendingApprovals).await.unwrap()
+        else {
+            panic!("승인 목록 누락")
+        };
+        assert_eq!(approvals.len(), 1);
+        let approval_id = approvals[0].id;
+        manager
+            .request(Request::ResolveQueuedApproval {
+                approval_id,
+                decision,
+            })
+            .await
+            .unwrap();
+        let response = hook.await.unwrap();
+        assert_eq!(
+            response["hookSpecificOutput"]["decision"]["behavior"],
+            if decision.allowed() { "allow" } else { "deny" }
+        );
+        assert_eq!(
+            response["hookSpecificOutput"]["decision"]["updatedPermissions"].is_array(),
+            decision == ApprovalDecision::AllowSession
+        );
+        assert!(
+            manager
+                .request(Request::ResolveQueuedApproval {
+                    approval_id,
+                    decision
+                })
+                .await
+                .is_err()
+        );
+    }
+    shutdown.send(true).unwrap();
+}
+
 /// Claude의 도구·승인·세션·한도·토큰 사용량이 보존되는지 확인한다
 #[test]
 fn claude_real_output_and_permissions() {

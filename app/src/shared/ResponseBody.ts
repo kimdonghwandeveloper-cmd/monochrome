@@ -5,13 +5,14 @@ import type { AgentEvent } from "./AgentEvent";
 import type { AgentSummary } from "./AgentSummary";
 import type { DaemonInfo } from "./DaemonInfo";
 import type { Detection } from "./Detection";
+import type { PendingApproval } from "./PendingApproval";
 import type { Task } from "./Task";
 import type { UsageWindow } from "./UsageWindow";
 
 /**
  * 요청별 응답 내용
  */
-export type ResponseBody = { "kind": "pong" } | { "kind": "daemon_info" } & DaemonInfo | { "kind": "agents", 
+export type ResponseBody = { "kind": "approvals", approvals: Array<PendingApproval>, } | { "kind": "pong" } | { "kind": "daemon_info" } & DaemonInfo | { "kind": "agents", 
 /**
  * 등록된 에이전트
  */
