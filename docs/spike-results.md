@@ -277,6 +277,56 @@ stdio로 JSON-RPC를 주고받는다 (`spikes/codex/codex_appserver.py`). 실험
 3. **Codex는 사용자 설정을 그대로 두고 함께 쓴다.** 앱이 실행한 Codex 세션에서 Orca 훅이 함께 도는 것은 받아들인다 (사용자 결정: Orca를 계속 쓰고 있음).
 4. 앱 전용 설정 폴더(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`)로 완전히 분리하는 방식은 지금은 쓰지 않는다. 필요해지면 그때 검증한다.
 
+## 추가 검증: Hermes (Phase 3 사전 검증)
+
+> 검증일: 2026-11-26 · Hermes Agent 0.23.4 · 스크립트: `spikes/hermes/acp_probe.py`, `spikes/hermes/acp_prompt.py`
+> 모델은 이 PC의 Hermes 설정 그대로인 로컬 llama.cpp 모델(Qwen3.5-4B)을 썼다. 구독 사용량은 들지 않았다.
+
+**결과: `hermes acp`(ACP, stdio JSON-RPC)로 연결된다. 편집 승인 요청은 오지만, 셸 명령은 승인 없이 실행될 수 있다.**
+
+### 연결
+
+- `hermes acp --check` → `Hermes ACP check OK`
+- `initialize` 응답: `protocolVersion: 1`, `loadSession: true`, 세션 `fork`·`list`·`resume` 지원, 이미지 입력 지원
+- `session/new` 응답의 설정 옵션:
+  - `edit_approval_policy`: `ask`(기본) / `workspace_session` / `session`
+  - 모델: 현재 `llamacpp:Qwen3.5-4B-UD-Q4_K_XL`. 목록에 Nous 무료 등급과 Anthropic 모델들도 있다
+- 인증 방법(`authMethods`): 설정된 자격 증명(`custom`), 또는 터미널에서 `hermes acp --setup`
+
+### 지시 한 번 (편집 승인 거부)
+
+지시: "approval_test.txt 파일을 만들어라". 승인 요청은 모두 거부했다.
+
+- 받은 `session/update` 종류: `agent_thought_chunk` 307, `tool_call` 9, `tool_call_update` 11, `usage_update` 9, `available_commands_update`, `session_info_update`, `config_option_update`
+- 편집 승인 요청(`session/request_permission`)이 2번 왔다. 선택지는 `allow_once`·`deny`이고, 바꿀 내용이 `diff`로 함께 온다. 두 번 모두 `deny`로 답했다.
+- **그런데 파일이 만들어졌다.** 편집이 막히자 모델이 터미널 도구로 `echo`, `bash -c 'printf "OK\n" > approval_test.txt'` 등을 실행했고, 이 명령들에는 승인 요청이 오지 않았다.
+- 모든 도구 호출의 상태가 `failed`로 보고됐다. 파일이 실제로 만들어졌으므로 상태 값은 믿을 수 없다. 어느 명령이 파일을 썼는지도 기록으로는 구분되지 않는다.
+- 240초 안에 지시가 끝나지 않았다 (로컬 4B 모델).
+- `usage_update`는 문맥 창 사용량이다(`size: 262144`, `used: 13902`). 요금제 한도가 아니다.
+
+### Hermes의 셸 명령 승인 규칙 (`hermes approvals test`, 실행하지 않고 판정만 확인)
+
+| 명령 | 판정 |
+| --- | --- |
+| `printf OK > approval_test.txt` | 허용 (승인 없이 실행) |
+| `rm -rf D:/.../x` | 승인 필요 (`delete in root path`) |
+| `bash -c 'printf "OK\n" > approval_test.txt'` | 승인 필요 (`shell command via -c/-lc flag`) |
+
+Hermes는 위험한 명령만 승인을 묻는다. 위 실행에서 `bash -c` 명령에도 승인 요청이 ACP로 오지 않은 이유(ACP 모드에서 위험 명령 승인이 어떻게 처리되는지)는 확인하지 못했다.
+
+### 결정
+
+1. **Hermes 연동은 보류한다** (사용자 결정: Hermes 서버 구축 전까지는 연동하지 않음). PLAN.md의 Phase 3 "보류 항목"에 방향을 남겼다.
+2. 다시 시작하면 `hermes acp`로 연결하고, ACP는 표준이므로 어댑터를 ACP 공통으로 만든다.
+3. 셸 명령 승인 문제는 그때 Hermes 설정으로 해결할 방법을 먼저 찾는다. 없으면 연동 화면에 경고를 표시한다.
+4. 앱은 사용자의 Hermes 설정을 고치지 않는다. Claude 구독(OAuth) 자격 증명을 쓰는 모델은 앱에서 고르지 않는다.
+
+### 부수 효과
+
+- 검증 중 Hermes 세션 2개(`session/new` 확인 1개, 지시 1개)가 사용자의 Hermes 세션 기록(`~/.hermes`)에 남았다. 사용자 확인 후 `hermes sessions delete`로 지웠다 (기존 세션 4개는 그대로).
+- 검증 폴더 `D:\Monochrome\spike-scratch\hermes\`에 `approval_test.txt`가 만들어졌다 (저장소 밖).
+- 검증 전부터 실행 중이던 Hermes 게이트웨이(`gateway run`)는 건드리지 않았다.
+
 ---
 
 ## 계획에 반영할 점
@@ -303,4 +353,7 @@ stdio로 JSON-RPC를 주고받는다 (`spikes/codex/codex_appserver.py`). 실험
 | 1-6 | Codex 훅을 사용자가 한 번 승인하는 방식 | Codex 훅이 필요해질 때만 확인 |
 | 추가 | 도구를 제한했을 때 실제 작업에서의 토큰 사용량 | Phase 3 Claude 어댑터에서 측정 |
 | 추가 | 캐시에서 읽은 토큰이 구독 한도에 계산되는 방식 | 미정 |
-| 공통 | Gemini CLI | 미설치. Phase 3-5 전에 설치 후 확인 |
+| 공통 | Gemini CLI | 보류 (추가 계획 없음, 미설치) |
+| Hermes | 지시가 끝까지 처리되는 흐름 (`agent_message_chunk`, `session/prompt` 응답) | Hermes 연동을 다시 시작할 때 확인 |
+| Hermes | ACP 모드에서 위험한 셸 명령의 승인 요청이 오는지, 터미널 도구를 끄는 설정 | Hermes 연동을 다시 시작할 때 확인 |
+| Hermes | 이어서 실행(`session/load`·`session/resume`), 중지(`session/cancel`) | Hermes 연동을 다시 시작할 때 확인 |
