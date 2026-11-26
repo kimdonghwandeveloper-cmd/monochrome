@@ -82,10 +82,10 @@ async fn until(
 ) -> AgentEvent {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let DaemonEvent::AgentEvent { event } = rx.recv().await.unwrap() {
-                if pred(&event.body) {
-                    return event;
-                }
+            if let DaemonEvent::AgentEvent { event } = rx.recv().await.unwrap()
+                && pred(&event.body)
+            {
+                return event;
             }
         }
     })
