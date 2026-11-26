@@ -181,6 +181,7 @@
 - **4-2.** 실행 제어를 만든다: 지시, 일시정지, 재개, 중지.
   - 구현·검증 기록: `feature/phase4-2-execution-controls`, `docs/phase4-2-review.md`. 4-1 변경을 포함하며 사용자 검토 대기다. 완료 판정·main 병합은 하지 않았다.
 - **4-3.** 실시간 활동 로그를 만든다: 파일 변경, 셸 명령, 오류 필터.
+  - 구현·검증 기록: `feature/phase4-3-activity-log`, `docs/phase4-3-review.md`. 4-1·4-2 변경을 포함하며 사용자 검토 대기다. 완료 판정·main 병합은 하지 않았다.
 - **4-4.** 작업 보드를 만든다: 대기, 진행 중, 검토, 완료. 카드를 끌어서 담당 에이전트를 바꿀 수 있다.
 - **4-5.** 승인 대기열을 만든다.
   - 승인 요청 출처: Claude Code는 실행 스트림의 `control_request`(대안: `PermissionRequest` 훅), Codex는 `app-server`의 `item/*/requestApproval`.
