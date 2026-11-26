@@ -591,7 +591,7 @@ async fn launch(
             tokio::fs::create_dir_all(&dir)
                 .await
                 .map_err(|e| e.to_string())?;
-            let mcp = dir.join("empty-mcp.json");
+            let mcp = dir.join(format!("{}-mcp.json", ctx.agent.id));
             tokio::fs::write(&mcp, b"{\"mcpServers\":{}}")
                 .await
                 .map_err(|e| e.to_string())?;
@@ -626,7 +626,11 @@ async fn launch(
                     .as_ref()
                     .ok_or("훅 서버 주소가 없습니다")?;
                 let settings = json!({"hooks":{"PermissionRequest":[{"matcher":"*","hooks":[{"type":"http","url":format!("{}/{}",endpoint.url,ctx.agent.id),"headers":{"Authorization":"Bearer $MONOCHROME_HOOK_TOKEN"},"allowedEnvVars":["MONOCHROME_HOOK_TOKEN"],"timeout":125,"onFailure":"block"}]}]}});
-                args.extend(["--settings".into(), settings.to_string()]);
+                let hook_file = dir.join(format!("{}-hooks.json", ctx.agent.id));
+                tokio::fs::write(&hook_file, settings.to_string())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                args.extend(["--settings".into(), hook_file.display().to_string()]);
             } else {
                 args.extend(["--permission-prompt-tool".into(), "stdio".into()]);
             }
@@ -664,6 +668,14 @@ async fn launch(
                 ]);
             }
             args.extend(["--json".into(), "--skip-git-repo-check".into()]);
+            // exec resume에는 --sandbox가 없으므로 설정 인자로 현재 격리 수준을 다시 적용한다.
+            args.extend([
+                "-c".into(),
+                format!(
+                    "sandbox_mode={}",
+                    serde_json::to_value(s.sandbox).unwrap().as_str().unwrap()
+                ),
+            ]);
             if !s.model.is_empty() {
                 args.extend(["--model".into(), s.model.clone()]);
             }
@@ -844,7 +856,7 @@ async fn ollama(
         }
     }
     let request = async {
-        let response=reqwest::Client::new().post("http://127.0.0.1:11434/api/chat")
+        let response=reqwest::Client::builder().no_proxy().build().map_err(|e|e.to_string())?.post("http://127.0.0.1:11434/api/chat")
             .json(&json!({"model":ctx.agent.config.settings.model,"messages":messages,"stream":false}))
             .timeout(Duration::from_secs(240)).send().await.map_err(|e|e.to_string())?.error_for_status().map_err(|e|e.to_string())?;
         let value: Value = response.json().await.map_err(|e| e.to_string())?;

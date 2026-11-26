@@ -150,7 +150,10 @@ pub async fn detect_cli(kind: AgentKind) -> Detection {
 
 /// 고정된 loopback 주소로 Ollama 모델 목록을 읽는다
 pub async fn ollama_models() -> Result<Vec<String>, String> {
-    let response = reqwest::Client::new()
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| e.to_string())?
         .get("http://127.0.0.1:11434/api/tags")
         .timeout(Duration::from_secs(3))
         .send()
