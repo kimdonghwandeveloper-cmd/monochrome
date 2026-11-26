@@ -316,13 +316,14 @@ Hermes는 위험한 명령만 승인을 묻는다. 위 실행에서 `bash -c` �
 
 ### 결정
 
-1. Hermes는 `hermes acp`로 연결한다. ACP는 표준이므로 어댑터를 ACP 공통으로 만든다.
-2. 셸 명령 승인 문제는 3-5 구현 때 Hermes 설정으로 해결할 방법을 먼저 찾는다. 없으면 연동 화면에 경고를 표시한다.
-3. 앱은 사용자의 Hermes 설정을 고치지 않는다. Claude 구독(OAuth) 자격 증명을 쓰는 모델은 앱에서 고르지 않는다.
+1. **Hermes 연동은 보류한다** (사용자 결정: Hermes 서버 구축 전까지는 연동하지 않음). PLAN.md의 Phase 3 "보류 항목"에 방향을 남겼다.
+2. 다시 시작하면 `hermes acp`로 연결하고, ACP는 표준이므로 어댑터를 ACP 공통으로 만든다.
+3. 셸 명령 승인 문제는 그때 Hermes 설정으로 해결할 방법을 먼저 찾는다. 없으면 연동 화면에 경고를 표시한다.
+4. 앱은 사용자의 Hermes 설정을 고치지 않는다. Claude 구독(OAuth) 자격 증명을 쓰는 모델은 앱에서 고르지 않는다.
 
 ### 부수 효과
 
-- 검증 중 Hermes 세션 2개(`session/new` 확인 1개, 지시 1개)가 사용자의 Hermes 세션 기록(`~/.hermes`)에 남았다.
+- 검증 중 Hermes 세션 2개(`session/new` 확인 1개, 지시 1개)가 사용자의 Hermes 세션 기록(`~/.hermes`)에 남았다. 사용자 확인 후 `hermes sessions delete`로 지웠다 (기존 세션 4개는 그대로).
 - 검증 폴더 `D:\Monochrome\spike-scratch\hermes\`에 `approval_test.txt`가 만들어졌다 (저장소 밖).
 - 검증 전부터 실행 중이던 Hermes 게이트웨이(`gateway run`)는 건드리지 않았다.
 
@@ -353,6 +354,6 @@ Hermes는 위험한 명령만 승인을 묻는다. 위 실행에서 `bash -c` �
 | 추가 | 도구를 제한했을 때 실제 작업에서의 토큰 사용량 | Phase 3 Claude 어댑터에서 측정 |
 | 추가 | 캐시에서 읽은 토큰이 구독 한도에 계산되는 방식 | 미정 |
 | 공통 | Gemini CLI | 보류 (추가 계획 없음, 미설치) |
-| Hermes | 지시가 끝까지 처리되는 흐름 (`agent_message_chunk`, `session/prompt` 응답) | 3-5에서 짧은 지시로 확인 |
-| Hermes | ACP 모드에서 위험한 셸 명령의 승인 요청이 오는지, 터미널 도구를 끄는 설정 | 3-5에서 확인 |
-| Hermes | 이어서 실행(`session/load`·`session/resume`), 중지(`session/cancel`) | 3-5에서 확인 |
+| Hermes | 지시가 끝까지 처리되는 흐름 (`agent_message_chunk`, `session/prompt` 응답) | Hermes 연동을 다시 시작할 때 확인 |
+| Hermes | ACP 모드에서 위험한 셸 명령의 승인 요청이 오는지, 터미널 도구를 끄는 설정 | Hermes 연동을 다시 시작할 때 확인 |
+| Hermes | 이어서 실행(`session/load`·`session/resume`), 중지(`session/cancel`) | Hermes 연동을 다시 시작할 때 확인 |
