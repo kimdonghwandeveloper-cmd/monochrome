@@ -498,3 +498,189 @@ async fn activity_snapshot_matches_live_record_id() {
     shutdown.send(true).unwrap();
     manager.wait_stopped().await;
 }
+
+/// 테스트 런타임의 작업 목록에서 식별자 하나를 읽는다.
+async fn task(manager: &Manager, id: &str) -> Task {
+    let ResponseBody::Tasks { tasks } = manager.request(Request::ListTasks).await.unwrap() else {
+        panic!("작업 목록 응답 누락")
+    };
+    tasks.into_iter().find(|task| task.id == id).unwrap()
+}
+
+/// 담당 에이전트에게 실행할 보드 작업을 등록한다.
+async fn create_task(manager: &Manager, agent: &Agent) -> Task {
+    let ResponseBody::Task { task } = manager
+        .request(Request::CreateTask {
+            input: TaskInput {
+                title: "BOARD_TASK".into(),
+                description: "".into(),
+                status: TaskStatus::Queued,
+                assigned_agent_id: Some(agent.id.clone()),
+            },
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("작업 저장 응답 누락")
+    };
+    task
+}
+
+/// 실제 프로세스로 실행한 작업은 검토까지만 이동하고 완료는 사용자 요청으로 지정한다.
+#[tokio::test]
+async fn board_task_executes_and_waits_for_human_review() {
+    let (manager, agent, shutdown) = setup("board-review", false).await;
+    let created = create_task(&manager, &agent).await;
+    let mut rx = manager.events.subscribe();
+    manager
+        .request(Request::StartTask {
+            task_id: created.id.clone(),
+            expected_revision: created.revision,
+        })
+        .await
+        .unwrap();
+    until(&mut rx, |body| {
+        matches!(body, AgentEventBody::TurnCompleted { failed: false, .. })
+    })
+    .await;
+    let review = task(&manager, &created.id).await;
+    assert_eq!(review.input.status, TaskStatus::Review);
+    assert_eq!(review.execution, TaskExecution::Idle);
+    assert!(review.session_id.is_some());
+    let ResponseBody::Task { task: done } = manager
+        .request(Request::UpdateTask {
+            task_id: review.id.clone(),
+            expected_revision: review.revision,
+            input: TaskInput {
+                status: TaskStatus::Done,
+                ..review.input
+            },
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("작업 수정 응답 누락")
+    };
+    assert_eq!(done.input.status, TaskStatus::Done);
+    assert!(
+        manager
+            .request(Request::UpdateTask {
+                task_id: created.id,
+                expected_revision: created.revision,
+                input: done.input
+            })
+            .await
+            .is_err()
+    );
+    shutdown.send(true).unwrap();
+    manager.wait_stopped().await;
+}
+
+/// 실행·일시정지 중 보드 변경과 중복 실행을 막고 중지하면 대기 상태로 복구한다.
+#[tokio::test]
+async fn board_task_pause_resume_stop_and_duplicate_start() {
+    let (manager, agent, shutdown) = setup("board-controls", true).await;
+    let created = create_task(&manager, &agent).await;
+    let mut rx = manager.events.subscribe();
+    manager
+        .request(Request::StartTask {
+            task_id: created.id.clone(),
+            expected_revision: created.revision,
+        })
+        .await
+        .unwrap();
+    until(
+        &mut rx,
+        |body| matches!(body, AgentEventBody::Message { role, .. } if role == "assistant"),
+    )
+    .await;
+    let running = task(&manager, &created.id).await;
+    assert!(
+        manager
+            .request(Request::StartTask {
+                task_id: running.id.clone(),
+                expected_revision: running.revision
+            })
+            .await
+            .is_err()
+    );
+    assert!(
+        manager
+            .request(Request::DeleteTask {
+                task_id: running.id.clone(),
+                expected_revision: running.revision
+            })
+            .await
+            .is_err()
+    );
+    manager
+        .request(Request::PauseAgent {
+            agent_id: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    let paused = task(&manager, &created.id).await;
+    assert_eq!(paused.execution, TaskExecution::Paused);
+    assert!(
+        manager
+            .request(Request::UpdateTask {
+                task_id: paused.id,
+                expected_revision: paused.revision,
+                input: paused.input
+            })
+            .await
+            .is_err()
+    );
+    manager
+        .request(Request::ResumeAgent {
+            agent_id: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    until(
+        &mut rx,
+        |body| matches!(body, AgentEventBody::Message { role, .. } if role == "assistant"),
+    )
+    .await;
+    assert_eq!(
+        task(&manager, &created.id).await.execution,
+        TaskExecution::Running
+    );
+    manager
+        .request(Request::StopAgent {
+            agent_id: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    let stopped = task(&manager, &created.id).await;
+    assert_eq!(stopped.execution, TaskExecution::Idle);
+    assert_eq!(stopped.input.status, TaskStatus::Queued);
+    // 일시정지한 작업은 담당을 삭제한 뒤 실행 중으로 남기지 않는다.
+    manager
+        .request(Request::StartTask {
+            task_id: stopped.id.clone(),
+            expected_revision: stopped.revision,
+        })
+        .await
+        .unwrap();
+    until(
+        &mut rx,
+        |body| matches!(body, AgentEventBody::Message { role, .. } if role == "assistant"),
+    )
+    .await;
+    manager
+        .request(Request::PauseAgent {
+            agent_id: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    manager
+        .request(Request::DeleteAgent { agent_id: agent.id })
+        .await
+        .unwrap();
+    let unassigned = task(&manager, &created.id).await;
+    assert_eq!(unassigned.input.assigned_agent_id, None);
+    assert_eq!(unassigned.execution, TaskExecution::Idle);
+    shutdown.send(true).unwrap();
+    manager.wait_stopped().await;
+}

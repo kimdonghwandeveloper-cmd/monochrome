@@ -5,6 +5,7 @@ import type { AgentEvent } from "./AgentEvent";
 import type { AgentSummary } from "./AgentSummary";
 import type { DaemonInfo } from "./DaemonInfo";
 import type { Detection } from "./Detection";
+import type { Task } from "./Task";
 import type { UsageWindow } from "./UsageWindow";
 
 /**
@@ -14,4 +15,4 @@ export type ResponseBody = { "kind": "pong" } | { "kind": "daemon_info" } & Daem
 /**
  * 등록된 에이전트
  */
-agents: Array<AgentSummary>, } | { "kind": "detection", results: Array<Detection>, } | { "kind": "integrations", agents: Array<Agent>, } | { "kind": "agent", agent: Agent, } | { "kind": "session", session_id: string, } | { "kind": "history", events: Array<AgentEvent>, usage: Array<UsageWindow>, } | { "kind": "activity", entries: Array<ActivityEntry>, } | { "kind": "ok" };
+agents: Array<AgentSummary>, } | { "kind": "detection", results: Array<Detection>, } | { "kind": "integrations", agents: Array<Agent>, } | { "kind": "agent", agent: Agent, } | { "kind": "session", session_id: string, } | { "kind": "history", events: Array<AgentEvent>, usage: Array<UsageWindow>, } | { "kind": "activity", entries: Array<ActivityEntry>, } | { "kind": "tasks", tasks: Array<Task>, } | { "kind": "task", task: Task, } | { "kind": "ok" };

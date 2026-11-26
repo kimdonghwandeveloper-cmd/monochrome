@@ -13,6 +13,8 @@ use ts_rs::TS;
 
 mod agents;
 pub use agents::*;
+mod tasks;
+pub use tasks::*;
 
 /// 데몬이 stdout에 한 줄 JSON으로 쓰는 알림
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -82,6 +84,26 @@ pub enum Request {
     AgentHistory { agent_id: String },
     /// 모든 세션의 최근 활동 최대 200건을 읽는다
     ActivityHistory,
+    /// 작업 보드 조회
+    ListTasks,
+    /// 작업 생성
+    CreateTask { input: TaskInput },
+    /// 마지막으로 확인한 버전이 같을 때만 작업 변경
+    UpdateTask {
+        task_id: String,
+        expected_revision: u32,
+        input: TaskInput,
+    },
+    /// 실행하지 않는 작업 삭제
+    DeleteTask {
+        task_id: String,
+        expected_revision: u32,
+    },
+    /// 담당 에이전트에 작업 지시 전송
+    StartTask {
+        task_id: String,
+        expected_revision: u32,
+    },
     /// PNG·JPEG·WebP 아이콘 업로드 (최대 2 MiB)
     SetAgentIcon {
         agent_id: String,
@@ -146,6 +168,10 @@ pub enum ResponseBody {
     },
     /// 저장 순서 내림차순의 최근 활동
     Activity { entries: Vec<ActivityEntry> },
+    /// 작업 보드 목록
+    Tasks { tasks: Vec<Task> },
+    /// 저장한 작업
+    Task { task: Task },
     /// 삭제·중지·승인 응답
     Ok,
 }
@@ -180,6 +206,8 @@ pub enum DaemonEvent {
     },
     /// 연결 목록이 바뀜
     AgentsChanged,
+    /// 작업 생성·수정·삭제·실행 배정 알림
+    TasksChanged,
 }
 
 /// 데몬 정보

@@ -4,6 +4,7 @@ mod process_group;
 pub mod protocol;
 
 use crate::repository::{self, Database, access};
+use crate::tasks;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use monochrome_shared::*;
 use protocol::{AgentAdapter, Claude, Codex, CodexExec};
@@ -189,6 +190,66 @@ impl Manager {
             Request::ActivityHistory => Ok(ResponseBody::Activity {
                 entries: access(&self.db, repository::activity).await?,
             }),
+            Request::ListTasks => Ok(ResponseBody::Tasks {
+                tasks: access(&self.db, tasks::list).await?,
+            }),
+            Request::CreateTask { input } => {
+                let _guard = self.running.lock().await;
+                let id = crate::server::new_token().map_err(|e| e.to_string())?;
+                let task = access(&self.db, move |c| tasks::create(c, &id, input)).await?;
+                self.tasks_changed();
+                Ok(ResponseBody::Task { task })
+            }
+            Request::UpdateTask {
+                task_id,
+                expected_revision,
+                input,
+            } => {
+                let _guard = self.running.lock().await;
+                let task = access(&self.db, move |c| {
+                    tasks::update(c, &task_id, expected_revision, input)
+                })
+                .await?;
+                self.tasks_changed();
+                Ok(ResponseBody::Task { task })
+            }
+            Request::DeleteTask {
+                task_id,
+                expected_revision,
+            } => {
+                let _guard = self.running.lock().await;
+                access(&self.db, move |c| {
+                    tasks::delete(c, &task_id, expected_revision)
+                })
+                .await?;
+                self.tasks_changed();
+                Ok(ResponseBody::Ok)
+            }
+            Request::StartTask {
+                task_id,
+                expected_revision,
+            } => {
+                let mut running = self.running.lock().await;
+                let lookup = task_id.clone();
+                let task = access(&self.db, move |c| tasks::get(c, &lookup)).await?;
+                let agent = task
+                    .input
+                    .assigned_agent_id
+                    .ok_or("작업을 실행할 담당 에이전트를 먼저 선택하세요")?;
+                let prompt = if task.input.description.trim().is_empty() {
+                    task.input.title
+                } else {
+                    format!("{}\n\n{}", task.input.title, task.input.description)
+                };
+                self.prompt(
+                    &mut running,
+                    agent,
+                    prompt,
+                    false,
+                    Some((task_id, expected_revision)),
+                )
+                .await
+            }
             Request::AddAgent { mut config } => {
                 validate(&mut config)?;
                 match config.kind {
@@ -238,13 +299,16 @@ impl Manager {
                 let mut running = self.running.lock().await;
                 retire(&mut running, &agent_id).await?;
                 let icon = access(&self.db, move |c| {
-                    repository::get(c, &agent_id)?;
-                    let icon = c.query_row(
+                    let tx = c.unchecked_transaction()?;
+                    repository::get(&tx, &agent_id)?;
+                    let icon = tx.query_row(
                         "SELECT icon_path FROM agents WHERE id=?1",
                         [&agent_id],
                         |r| r.get::<_, Option<String>>(0),
                     )?;
-                    c.execute("DELETE FROM agents WHERE id=?1", [agent_id])?;
+                    tasks::unassign(&tx, &agent_id)?;
+                    tx.execute("DELETE FROM agents WHERE id=?1", [agent_id])?;
+                    tx.commit()?;
                     Ok(icon)
                 })
                 .await?;
@@ -256,7 +320,8 @@ impl Manager {
             }
             Request::SendPrompt { agent_id, prompt } => {
                 let mut running = self.running.lock().await;
-                self.prompt(&mut running, agent_id, prompt, false).await
+                self.prompt(&mut running, agent_id, prompt, false, None)
+                    .await
             }
             Request::PauseAgent { agent_id } => self.halt(agent_id, true).await,
             Request::StopAgent { agent_id } => self.halt(agent_id, false).await,
@@ -278,7 +343,8 @@ impl Manager {
                     } else {
                         format!("{prefix}{original}")
                     };
-                self.prompt(&mut running, agent_id, prompt, true).await
+                self.prompt(&mut running, agent_id, prompt, true, None)
+                    .await
             }
             Request::ResolveApproval {
                 agent_id,
@@ -395,6 +461,20 @@ impl Manager {
         let _ = self.events.send(DaemonEvent::AgentsChanged);
     }
 
+    /// 작업 보드의 명시적 변경을 모든 화면에 알린다.
+    fn tasks_changed(&self) {
+        let _ = self.events.send(DaemonEvent::TasksChanged);
+    }
+
+    /// 지시를 전달하지 못한 실행 예약을 해제하고 화면을 갱신한다.
+    async fn release_task(&self, id: Option<String>) -> Result<(), String> {
+        if let Some(id) = id {
+            access(&self.db, move |c| tasks::release(c, &id)).await?;
+            self.tasks_changed();
+        }
+        Ok(())
+    }
+
     /// 중복 실행을 막고 마지막 세션을 재개하거나 새 프로세스를 시작한다
     async fn prompt(
         &self,
@@ -402,6 +482,7 @@ impl Manager {
         id: String,
         prompt: String,
         resumed: bool,
+        task_start: Option<(String, u32)>,
     ) -> Result<ResponseBody, String> {
         if prompt.trim().is_empty() || prompt.len() > 128 * 1024 + if resumed { 512 } else { 0 } {
             return Err("지시는 비어 있지 않은 128 KiB 이하 텍스트여야 합니다".into());
@@ -433,17 +514,37 @@ impl Manager {
                 .map_err(|_| "훅 주소 잠금 실패")?
                 .clone(),
         };
+        let reservation = task_start.as_ref().map(|(id, _)| id.clone());
+        if let Some((task_id, revision)) = task_start {
+            let agent_id = id.clone();
+            let session_id = session.clone();
+            access(&self.db, move |c| {
+                tasks::begin(c, &task_id, revision, &agent_id, &session_id)
+            })
+            .await?;
+            self.tasks_changed();
+        } else if !resumed {
+            let agent_id = id.clone();
+            access(&self.db, move |c| tasks::replace_paused(c, &agent_id)).await?;
+            self.tasks_changed();
+        }
         if let Some(h) = active {
             h.busy.store(true, Ordering::SeqCst);
             if h.tx.send(Control::Prompt(prompt)).await.is_err() {
                 h.busy.store(false, Ordering::SeqCst);
+                self.release_task(reservation).await?;
                 return Err("프로세스가 종료되었습니다. 다시 지시하세요".into());
             }
         } else {
-            ctx.emit(AgentEventBody::State {
-                status: "starting".into(),
-            })
-            .await?;
+            if let Err(error) = ctx
+                .emit(AgentEventBody::State {
+                    status: "starting".into(),
+                })
+                .await
+            {
+                self.release_task(reservation).await?;
+                return Err(error);
+            }
             let (tx, rx) = mpsc::channel(16);
             let busy = Arc::new(AtomicBool::new(true));
             let worker_busy = busy.clone();

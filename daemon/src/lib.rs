@@ -7,6 +7,7 @@ pub mod logging;
 pub mod paths;
 pub mod repository;
 pub mod server;
+pub mod tasks;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

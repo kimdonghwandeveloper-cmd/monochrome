@@ -45,7 +45,7 @@ export default function AgentCard({ agent, onStatus }: { agent: Agent; onStatus?
   useEffect(() => {
     onStatus?.(agent.id, connected && loaded && !error ? state.status : null);
   }, [agent.id, connected, loaded, error, state.status, onStatus]);
-  return <article className="card agent-card" aria-label={`${agent.config.name} 상태`}>
+  return <article className="card agent-card" id={`agent-${agent.id}`} aria-label={`${agent.config.name} 상태`}>
     <div className="agent-card-header">
       <div className="agent-heading">
         {agent.icon ? <img className="agent-icon" src={agent.icon} alt="" /> : <span className="agent-icon initials" aria-hidden="true">{agent.config.name.slice(0, 2).toUpperCase()}</span>}

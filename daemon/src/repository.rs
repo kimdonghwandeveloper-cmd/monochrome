@@ -178,6 +178,7 @@ pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<i64> {
     {
         tx.execute("UPDATE notifications SET resolved_at=?2 WHERE session_id=?1 AND kind='approval' AND resolved_at IS NULL",params![event.session_id,event.at_ms])?;
     }
+    crate::tasks::record(&tx, &event.session_id, event.at_ms, &event.body)?;
     tx.commit()?;
     Ok(record_id)
 }
@@ -275,6 +276,8 @@ pub fn recover(conn: &Connection) -> rusqlite::Result<()> {
             },
         )?;
     }
+    // 예약 후 프로세스 시작 전에 중단된 경우 세션이 idle이어도 실행 예약을 해제한다.
+    conn.execute("UPDATE tasks SET status='queued',execution_state='idle',revision=revision+1,updated_at=?1 WHERE execution_state='running'", [crate::now_ms()])?;
     Ok(())
 }
 
