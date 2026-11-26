@@ -1,0 +1,236 @@
+//! 연동 설정·세션·이벤트의 SQLite 저장. 파일 경로는 데몬이 정한 것만 저장한다.
+use base64::{Engine, engine::general_purpose::STANDARD};
+use monochrome_shared::*;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::sync::{Arc, Mutex};
+
+pub type Database = Arc<Mutex<Connection>>;
+
+/// SQLite 작업을 런타임을 막지 않는 스레드에서 직렬 실행한다
+pub async fn access<T, F>(db: &Database, work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+{
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db
+            .lock()
+            .map_err(|_| "데이터베이스 잠금 실패".to_string())?;
+        work(&conn).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 설정을 역직렬화하고 저장된 아이콘을 화면용 데이터로 읽는다
+fn agent_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Agent> {
+    let kind: String = row.get(1)?;
+    let settings: String = row.get(3)?;
+    let command: Option<String> = row.get(4)?;
+    let icon_path: Option<String> = row.get(5)?;
+    let settings: AgentSettings = serde_json::from_str(&settings).map_err(json_error)?;
+    let icon = icon_path.and_then(|p| {
+        let bytes = std::fs::read(p).ok()?;
+        let mime = icon_format(&bytes)?;
+        Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+    });
+    Ok(Agent {
+        id: row.get(0)?,
+        config: AgentConfig {
+            kind: AgentKind::parse(&kind).ok_or(rusqlite::Error::InvalidQuery)?,
+            name: row.get(2)?,
+            settings: settings.clone(),
+            command: command
+                .map(|s| serde_json::from_str(&s).map_err(json_error))
+                .transpose()?
+                .unwrap_or_default(),
+        },
+        icon,
+        project_settings: std::path::Path::new(&settings.cwd).join(".claude").exists(),
+    })
+}
+
+/// JSON 오류를 데이터베이스 변환 오류로 바꾼다
+fn json_error(e: serde_json::Error) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+}
+
+/// 등록된 연결을 이름 순서로 읽는다
+pub fn list(conn: &Connection) -> rusqlite::Result<Vec<Agent>> {
+    conn.prepare("SELECT id,kind,name,settings_json,command_template,icon_path FROM agents WHERE enabled=1 ORDER BY name,id")?
+        .query_map([], agent_row)?.collect()
+}
+
+/// 식별자로 연결 한 개를 찾는다
+pub fn get(conn: &Connection, id: &str) -> rusqlite::Result<Agent> {
+    conn.query_row(
+        "SELECT id,kind,name,settings_json,command_template,icon_path FROM agents WHERE id=?1",
+        [id],
+        agent_row,
+    )
+}
+
+/// 새 연결을 등록하거나 기존 연결을 같은 종류로 갱신한다
+pub fn save(
+    conn: &Connection,
+    id: &str,
+    config: &AgentConfig,
+    create: bool,
+) -> rusqlite::Result<Agent> {
+    let settings = serde_json::to_string(&config.settings).map_err(json_error)?;
+    let command = serde_json::to_string(&config.command).map_err(json_error)?;
+    if create {
+        conn.execute("INSERT INTO agents(id,kind,name,settings_json,command_template,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)",
+            params![id,config.kind.as_str(),config.name,settings,command,crate::now_ms()])?;
+    } else {
+        let old = get(conn, id)?;
+        if old.config.kind != config.kind {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        conn.execute("UPDATE agents SET name=?2,settings_json=?3,command_template=?4,updated_at=?5 WHERE id=?1",
+            params![id,config.name,settings,command,crate::now_ms()])?;
+    }
+    get(conn, id)
+}
+
+/// 마지막 세션을 읽고, 작업 폴더가 바뀌었거나 기록이 없으면 새로 만든다
+pub fn session(conn: &Connection, agent: &Agent) -> rusqlite::Result<(String, Option<String>)> {
+    let prior = conn.query_row("SELECT id,external_session_id,cwd FROM sessions WHERE agent_id=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1",
+        [&agent.id], |r| Ok((r.get::<_,String>(0)?, r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?))).optional()?;
+    if let Some((id, external, cwd)) = prior
+        && cwd.as_deref() == Some(&agent.config.settings.cwd)
+    {
+        return Ok((id, external));
+    }
+    let id = crate::server::new_token().map_err(|_| rusqlite::Error::InvalidQuery)?;
+    conn.execute(
+        "INSERT INTO sessions(id,agent_id,status,cwd,started_at) VALUES(?1,?2,'starting',?3,?4)",
+        params![id, agent.id, agent.config.settings.cwd, crate::now_ms()],
+    )?;
+    Ok((id, None))
+}
+
+/// 이벤트와 상태·사용량·승인 알림을 한 트랜잭션으로 저장한다
+pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO agent_events(session_id,event_json) VALUES(?1,?2)",
+        params![
+            event.session_id,
+            serde_json::to_string(event).map_err(json_error)?
+        ],
+    )?;
+    match &event.body {
+        AgentEventBody::Session { external_id } => {
+            tx.execute(
+                "UPDATE sessions SET external_session_id=?2 WHERE id=?1",
+                params![event.session_id, external_id],
+            )?;
+        }
+        AgentEventBody::State { status } => {
+            tx.execute("UPDATE sessions SET status=?2,ended_at=CASE WHEN ?2 IN ('stopped','failed') THEN ?3 ELSE NULL END WHERE id=?1",params![event.session_id,status,event.at_ms])?;
+        }
+        AgentEventBody::Approval {
+            request_id,
+            tool,
+            input_json,
+        } => {
+            tx.execute(
+                "UPDATE sessions SET status='waiting' WHERE id=?1",
+                [&event.session_id],
+            )?;
+            tx.execute("INSERT INTO notifications(kind,agent_id,session_id,title,body,payload_json,created_at) VALUES('approval',?1,?2,?3,?4,?5,?6)",
+                params![event.agent_id,event.session_id,tool,input_json,serde_json::json!({"request_id":request_id}).to_string(),event.at_ms])?;
+        }
+        AgentEventBody::ApprovalResolved { request_id, .. } => {
+            tx.execute("UPDATE notifications SET resolved_at=?3 WHERE session_id=?1 AND json_extract(payload_json,'$.request_id')=?2 AND resolved_at IS NULL",params![event.session_id,request_id,event.at_ms])?;
+            tx.execute(
+                "UPDATE sessions SET status='running' WHERE id=?1",
+                [&event.session_id],
+            )?;
+        }
+        AgentEventBody::Usage { windows } => {
+            for w in windows {
+                tx.execute("INSERT INTO usage_snapshots(agent_id,window_label,window_minutes,used_percent,resets_at,source,captured_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![event.agent_id,w.label,w.window_minutes,w.used_percent,w.resets_at_ms,w.source,event.at_ms])?;
+            }
+        }
+        AgentEventBody::TurnCompleted { failed, .. } => {
+            tx.execute(
+                "UPDATE sessions SET status=?2 WHERE id=?1",
+                params![event.session_id, if *failed { "failed" } else { "idle" }],
+            )?;
+        }
+        _ => {}
+    }
+    if matches!(&event.body, AgentEventBody::State {status} if status=="stopped" || status=="failed")
+        || matches!(&event.body, AgentEventBody::TurnCompleted { .. })
+    {
+        tx.execute("UPDATE notifications SET resolved_at=?2 WHERE session_id=?1 AND kind='approval' AND resolved_at IS NULL",params![event.session_id,event.at_ms])?;
+    }
+    tx.commit()
+}
+
+/// 비정상 종료된 실행을 이벤트와 상태 모두에서 중단으로 복구한다
+pub fn recover(conn: &Connection) -> rusqlite::Result<()> {
+    let rows = conn
+        .prepare(
+            "SELECT id,agent_id FROM sessions WHERE status IN ('starting','running','waiting')",
+        )?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (session_id, agent_id) in rows {
+        record(
+            conn,
+            &AgentEvent {
+                agent_id,
+                session_id,
+                at_ms: crate::now_ms(),
+                body: AgentEventBody::State {
+                    status: "stopped".into(),
+                },
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// 자동 감지한 CLI 버전과 경로를 호환성 확인용 설정 기록으로 보존한다
+pub fn detections(conn: &Connection, results: &[Detection]) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    for d in results {
+        tx.execute("INSERT INTO settings(key,value_json,updated_at) VALUES(?1,?2,?3) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at",
+        params![format!("cli_detection/{}",d.kind.as_str()),serde_json::to_string(d).map_err(json_error)?,crate::now_ms()])?;
+    }
+    tx.commit()
+}
+
+/// 마지막 세션 이벤트와 한도 창별 최신 사용량을 읽는다
+pub fn history(
+    conn: &Connection,
+    id: &str,
+) -> rusqlite::Result<(Vec<AgentEvent>, Vec<UsageWindow>)> {
+    get(conn, id)?;
+    let events = conn.prepare("SELECT event_json FROM agent_events WHERE session_id=(SELECT id FROM sessions WHERE agent_id=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1) ORDER BY id")?
+        .query_map([id], |r| { let s:String=r.get(0)?; serde_json::from_str(&s).map_err(json_error) })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let usage = conn.prepare("SELECT window_label,window_minutes,used_percent,resets_at,source FROM usage_snapshots WHERE agent_id=?1 AND id IN (SELECT MAX(id) FROM usage_snapshots WHERE agent_id=?1 GROUP BY window_label,source) ORDER BY id")?
+        .query_map([id], |r| Ok(UsageWindow {label:r.get(0)?,window_minutes:r.get(1)?,used_percent:r.get(2)?,resets_at_ms:r.get(3)?,source:r.get(4)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((events, usage))
+}
+
+/// 허용한 래스터 이미지만 서명과 크기로 구별한다 (SVG는 받지 않는다)
+pub fn icon_format(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}

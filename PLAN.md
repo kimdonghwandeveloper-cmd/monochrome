@@ -150,6 +150,8 @@
 
 **완료 기준:** 화면에서 Claude Code와 Codex를 추가하고, 각각 지시를 한 번 보내 결과·승인 요청·사용량이 데이터베이스에 기록된다.
 
+**진행 기록 (2026-11-26, 사용자 검토 대기):** `feature/phase3-agent-integration`에서 3-1~3-4, 3-6~3-9를 구현했다. Claude·Codex 화면 등록·지시·응답과 별도 승인·재개 검증 결과는 `docs/phase3-review.md`에 기록했다. Ollama는 설치된 모델이 없어 실제 대화가 미검증이며, Hermes·Gemini 보류 상태는 유지한다. 완료 판정과 main 병합은 사용자 확인 전까지 보류한다.
+
 **보류 항목**
 
 - **Hermes Agent 어댑터 (3-5):** 사용자의 Hermes 서버 구축 이후에 연동한다. 사전 검증 결과(`docs/spike-results.md`의 "추가 검증: Hermes")와 그때 정한 방향은 아래와 같다.

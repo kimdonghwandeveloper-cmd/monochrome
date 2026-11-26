@@ -1,4 +1,4 @@
-# Monochrome 구조 (Phase 2 기준)
+# Monochrome 구조 (Phase 2 기반, Phase 3 확장)
 
 > 작성일: 2026-11-26
 
@@ -68,7 +68,7 @@ Tauri IPC는 데몬의 포트와 토큰을 화면에 넘기는 `daemon_connectio
 {"type": "event", "event": {"kind": "connected", "version": "0.1.0"}}
 ```
 
-지금 있는 요청: `ping`, `daemon_info`, `list_agents`. 기능을 붙일 때마다 `Request`·`ResponseBody`에 추가한다.
+Phase 2 기본 요청은 `ping`, `daemon_info`, `list_agents`다. Phase 3에서는 `detect_agents`, `list_integrations`, `add_agent`, `update_agent`, `delete_agent`, `send_prompt`, `stop_agent`, `resolve_approval`, `agent_history`, `set_agent_icon`을 추가했다. 통신 형식은 `shared/src/lib.rs`와 `shared/src/agents.rs`를 기준으로 한다.
 
 `cargo test`를 실행하면 ts-rs가 `app/src/shared/*.ts`를 다시 만든다. Rust 타입을 바꾸고 테스트를 돌리지 않으면 TypeScript 타입이 낡는다. test 워크트리에서 테스트 뒤 `git status`가 깨끗한지로 확인한다.
 
@@ -81,13 +81,15 @@ Tauri IPC는 데몬의 포트와 토큰을 화면에 넘기는 `daemon_connectio
   config.toml          데몬 설정 (포트, 로그 수준). 없으면 기본값으로 만든다
   monochrome.db        SQLite (WAL)
   logs/daemon.log.<날짜>
+  icons/               업로드한 PNG·JPEG·WebP (최대 2 MiB)
+  runtime/             앱 전용 MCP·HTTP 훅 설정 (인증 토큰은 파일에 기록하지 않음)
 ```
 
 개발할 때는 C 드라이브를 쓰지 않도록 `MONOCHROME_HOME=D:\Monochrome\data`로 실행한다.
 
 `config.toml`은 데몬 자체의 동작만 담는다. 화면에서 바꾸는 사용자 설정은 데이터베이스의 `settings` 테이블에 둔다.
 
-## SQLite 스키마 (버전 1)
+## SQLite 스키마 (버전 2)
 
 `daemon/src/db.rs`의 `MIGRATIONS`가 기준이다. 버전은 `PRAGMA user_version`에 기록하고, 데몬보다 새 버전의 데이터베이스는 열지 않는다. 시각은 모두 Unix 밀리초다.
 
@@ -100,6 +102,19 @@ Tauri IPC는 데몬의 포트와 토큰을 화면에 넘기는 `daemon_connectio
 | `notifications` | 알림 4종(`approval`·`input`·`done`·`error`), 읽음·처리 시각 | 7-1, 7-5 |
 | `usage_snapshots` | 사용량 기록. 창 이름과 창 길이(분)를 함께 저장 (창 구성이 계정마다 다름) | 6-1 |
 | `settings` | 사용자 설정 (키-JSON 값) | 7-6 등 |
+| `agent_events` | 세션에 속한 공통 이벤트: 지시·응답·승인·도구·한도·토큰·턴 종료 | 3-1, 3-3, 3-4 |
+
+## Phase 3 런타임
+
+`daemon/src/agents/`가 CLI 자동 감지, 프로토콜 변환, 프로세스 실행을 담당한다. 화면은 WebSocket으로만 에이전트를 다루며, Tauri 명령은 추가하지 않았다. Claude와 Codex app-server는 에이전트별 프로세스를 유지하고, 사용자 정의 명령과 Codex exec 대안은 지시마다 실행한다. Ollama는 데몬에서 고정 loopback HTTP 주소로 요청하며 프록시를 사용하지 않는다.
+
+외부 세션 id는 `sessions.external_session_id`에 저장한다. 프로세스를 중지한 뒤 다음 지시를 보내면 Claude는 `--resume`, Codex는 `thread/resume`으로 이어 실행한다. 작업 폴더가 바뀌면 새 내부 세션을 만든다. 이벤트·세션 상태·승인 알림·한도는 한 SQLite 트랜잭션에 기록한 뒤 화면에 전파한다. 비정상 종료로 남은 실행 상태는 다음 시작 시 `stopped` 이벤트로 복구한다.
+
+Claude의 기본 승인 통로는 stdio다. 설정에서 HTTP 훅 대안을 선택하면 `/hooks/claude/{agent_id}`로 `PermissionRequest`를 받는다. 훅은 WebSocket 토큰과 다른 전용 토큰을 `Authorization: Bearer ...` 헤더로 보낸다. 토큰은 자식 환경변수에서만 읽으며, 사용자 설정 파일은 수정하지 않는다. 훅의 세션 id를 검증하고, 사용자 응답이 120초 안에 없거나 프로세스가 종료되면 거부한다.
+
+Windows에서는 CLI를 전용 Job에 배정해 CLI와 그 자식 셸을 함께 정리한다. `.exe`를 PATH 전체에서 먼저 찾고, `.cmd`만 있으면 검증된 인자를 `cmd /d /s /c`로 실행한다. `.cmd` 인자에 셸 확장 문자가 있으면 실행을 거부한다. 사용자 정의 명령은 실행 파일과 인자 배열로 받아 `{prompt}`를 인자 안에서 치환하며, `.cmd`·`.bat` 직접 등록은 거부한다. 사용자가 지정한 프로그램 자체의 권한·명령 해석은 그 프로그램의 설정을 따른다.
+
+`cargo run -p monochrome-shared --example export_types`로 테스트 없이 TypeScript 타입을 생성할 수도 있다. 최종 검증은 계속 test 워크트리에서 `cargo test` 후 변경이 없는지 확인한다. Phase 3 검증 범위와 남은 제한은 [검토 기록](phase3-review.md)을 참고한다.
 
 ## 개발 실행
 

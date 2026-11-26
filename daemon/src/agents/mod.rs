@@ -1,0 +1,878 @@
+//! 데몬 소유 에이전트 런타임. 각 CLI의 stdin/stdout은 단일 태스크만 다룬다.
+pub mod detection;
+mod process_group;
+pub mod protocol;
+
+use crate::repository::{self, Database, access};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use monochrome_shared::*;
+use protocol::{AgentAdapter, Claude, Codex, CodexExec};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::ChildStdin,
+    sync::{Mutex, broadcast, mpsc, oneshot, watch},
+};
+
+/// 에이전트 프로세스에 보내는 명령
+enum Control {
+    Prompt(String),
+    Stop,
+    Approval {
+        id: String,
+        allow: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    Shutdown(oneshot::Sender<()>),
+}
+
+/// 프로세스 통로와 중복 턴 방지 상태
+struct Running {
+    tx: mpsc::Sender<Control>,
+    busy: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// HTTP 훅 응답을 기다리는 승인 요청
+struct HookPending {
+    agent_id: String,
+    reply: oneshot::Sender<bool>,
+}
+type HookWaiters = Arc<Mutex<HashMap<String, HookPending>>>;
+
+/// 자식 프로세스에만 전달할 훅 접속 정보
+#[derive(Clone)]
+struct HookEndpoint {
+    url: String,
+    token: String,
+}
+
+/// 연결 설정·실행 프로세스·이벤트 전파를 관리한다
+pub struct Manager {
+    db: Database,
+    root: PathBuf,
+    running: Mutex<HashMap<String, Running>>,
+    pub events: broadcast::Sender<DaemonEvent>,
+    shutdown: watch::Receiver<bool>,
+    hook_endpoint: std::sync::RwLock<Option<HookEndpoint>>,
+    hooks: HookWaiters,
+}
+
+impl Manager {
+    /// 데몬의 DB·데이터 폴더·종료 신호에 런타임을 연결한다
+    pub fn new(db: Database, root: PathBuf, shutdown: watch::Receiver<bool>) -> Self {
+        let (events, _) = broadcast::channel(512);
+        Self {
+            db,
+            root,
+            running: Mutex::new(HashMap::new()),
+            events,
+            shutdown,
+            hook_endpoint: std::sync::RwLock::new(None),
+            hooks: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// 서버가 바인딩된 뒤 인증된 훅 주소를 설정한다 (토큰은 자식 환경변수로만 전달한다)
+    pub fn configure_hook(&self, port: u16, token: String) {
+        *self.hook_endpoint.write().expect("훅 주소 잠금") = Some(HookEndpoint {
+            url: format!("http://127.0.0.1:{port}/hooks/claude"),
+            token,
+        });
+    }
+
+    /// 데몬 종료 신호 뒤 모든 자식 프로세스와 기록 저장이 끝날 때까지 기다린다
+    pub async fn wait_stopped(&self) {
+        let mut running = self.running.lock().await;
+        for (_, h) in running.drain() {
+            let _ = h.task.await;
+        }
+    }
+
+    /// HTTP PermissionRequest를 공통 승인으로 전환하고 사용자 응답을 기다린다
+    pub async fn permission_hook(&self, id: String, payload: Value) -> Result<Value, String> {
+        let running = self.running.lock().await;
+        if !running
+            .get(&id)
+            .is_some_and(|h| !h.tx.is_closed() && h.busy.load(Ordering::SeqCst))
+        {
+            return Err("실행 중인 세션이 없습니다".into());
+        }
+        let lookup = id.clone();
+        let agent = access(&self.db, move |c| repository::get(c, &lookup)).await?;
+        if agent.config.kind != AgentKind::Claude
+            || !agent.config.settings.claude_hook
+            || payload["hook_event_name"] != "PermissionRequest"
+        {
+            return Err("등록된 PermissionRequest 훅이 아닙니다".into());
+        }
+        let source = agent.clone();
+        let (session, external) =
+            access(&self.db, move |c| repository::session(c, &source)).await?;
+        if external.as_deref() != payload["session_id"].as_str() {
+            return Err("훅의 세션 id가 일치하지 않습니다".into());
+        }
+        let ctx = Context {
+            db: self.db.clone(),
+            events: self.events.clone(),
+            agent,
+            session,
+            hooks: self.hooks.clone(),
+            hook_endpoint: None,
+        };
+        let request_id = format!(
+            "hook-{}",
+            crate::server::new_token().map_err(|e| e.to_string())?
+        );
+        let (tx, rx) = oneshot::channel();
+        self.hooks.lock().await.insert(
+            request_id.clone(),
+            HookPending {
+                agent_id: id,
+                reply: tx,
+            },
+        );
+        ctx.emit(AgentEventBody::Approval {
+            request_id: request_id.clone(),
+            tool: payload["tool_name"].as_str().unwrap_or("tool").into(),
+            input_json: payload["tool_input"].to_string(),
+        })
+        .await?;
+        drop(running);
+        let mut shutdown = self.shutdown.clone();
+        let allow = tokio::select! {r=rx=>r.unwrap_or(false),_=tokio::time::sleep(Duration::from_secs(120))=>false,_=shutdown.changed()=>false};
+        if self.hooks.lock().await.remove(&request_id).is_some() {
+            let _ = ctx
+                .emit(AgentEventBody::ApprovalResolved {
+                    request_id,
+                    allow: false,
+                })
+                .await;
+        }
+        Ok(
+            json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":if allow {json!({"behavior":"allow","updatedInput":payload["tool_input"]})}else{json!({"behavior":"deny","message":"사용자가 거부했거나 대기 시간이 지났습니다"})}}}),
+        )
+    }
+
+    /// Phase 3 요청을 수행한다. 변경 요청은 실행 맵 잠금으로 직렬화한다.
+    pub async fn request(&self, request: Request) -> Result<ResponseBody, String> {
+        if *self.shutdown.borrow() {
+            return Err("데몬이 종료 중입니다".into());
+        }
+        match request {
+            Request::DetectAgents => {
+                let results = detection::detect().await;
+                let records = results.clone();
+                access(&self.db, move |c| repository::detections(c, &records)).await?;
+                Ok(ResponseBody::Detection { results })
+            }
+            Request::ListIntegrations => Ok(ResponseBody::Integrations {
+                agents: access(&self.db, repository::list).await?,
+            }),
+            Request::AgentHistory { agent_id } => {
+                let (events, usage) =
+                    access(&self.db, move |c| repository::history(c, &agent_id)).await?;
+                Ok(ResponseBody::History { events, usage })
+            }
+            Request::AddAgent { mut config } => {
+                validate(&mut config)?;
+                match config.kind {
+                    AgentKind::Claude | AgentKind::Codex => {
+                        let detected = detection::detect_cli(config.kind).await;
+                        if !detected.logged_in {
+                            return Err(detected.detail);
+                        }
+                    }
+                    AgentKind::Ollama
+                        if !detection::ollama_models()
+                            .await?
+                            .contains(&config.settings.model) =>
+                    {
+                        return Err("설치된 Ollama 모델을 선택하세요. OLLAMA_MODELS를 먼저 D 드라이브로 설정하세요".into());
+                    }
+                    _ => {}
+                }
+                let id = crate::server::new_token().map_err(|e| e.to_string())?;
+                let agent =
+                    access(&self.db, move |c| repository::save(c, &id, &config, true)).await?;
+                self.changed();
+                Ok(ResponseBody::Agent { agent })
+            }
+            Request::UpdateAgent {
+                agent_id,
+                mut config,
+            } => {
+                validate(&mut config)?;
+                let mut running = self.running.lock().await;
+                retire(&mut running, &agent_id).await?;
+                let agent = access(&self.db, move |c| {
+                    repository::save(c, &agent_id, &config, false)
+                })
+                .await?;
+                self.changed();
+                Ok(ResponseBody::Agent { agent })
+            }
+            Request::DeleteAgent { agent_id } => {
+                let mut running = self.running.lock().await;
+                retire(&mut running, &agent_id).await?;
+                let icon = access(&self.db, move |c| {
+                    repository::get(c, &agent_id)?;
+                    let icon = c.query_row(
+                        "SELECT icon_path FROM agents WHERE id=?1",
+                        [&agent_id],
+                        |r| r.get::<_, Option<String>>(0),
+                    )?;
+                    c.execute("DELETE FROM agents WHERE id=?1", [agent_id])?;
+                    Ok(icon)
+                })
+                .await?;
+                if let Some(path) = icon {
+                    let _ = tokio::fs::remove_file(path).await;
+                }
+                self.changed();
+                Ok(ResponseBody::Ok)
+            }
+            Request::SendPrompt { agent_id, prompt } => self.prompt(agent_id, prompt).await,
+            Request::StopAgent { agent_id } => {
+                let running = self.running.lock().await;
+                let h = running.get(&agent_id).ok_or("실행 중인 세션이 없습니다")?;
+                h.tx.send(Control::Stop)
+                    .await
+                    .map_err(|_| "프로세스가 종료되었습니다")?;
+                Ok(ResponseBody::Ok)
+            }
+            Request::ResolveApproval {
+                agent_id,
+                request_id,
+                allow,
+            } => {
+                let mut hooks = self.hooks.lock().await;
+                if let Some(h) = hooks.get(&request_id) {
+                    if h.agent_id != agent_id {
+                        return Err("다른 에이전트의 승인 요청입니다".into());
+                    }
+                    let lookup = agent_id.clone();
+                    let agent = access(&self.db, move |c| repository::get(c, &lookup)).await?;
+                    let source = agent.clone();
+                    let (session, _) =
+                        access(&self.db, move |c| repository::session(c, &source)).await?;
+                    let ctx = Context {
+                        db: self.db.clone(),
+                        events: self.events.clone(),
+                        agent,
+                        session,
+                        hooks: self.hooks.clone(),
+                        hook_endpoint: None,
+                    };
+                    ctx.emit(AgentEventBody::ApprovalResolved {
+                        request_id: request_id.clone(),
+                        allow,
+                    })
+                    .await?;
+                    let h = hooks.remove(&request_id).unwrap();
+                    let _ = h.reply.send(allow);
+                    return Ok(ResponseBody::Ok);
+                }
+                drop(hooks);
+                let running = self.running.lock().await;
+                let h = running.get(&agent_id).ok_or("실행 중인 세션이 없습니다")?;
+                let (tx, rx) = oneshot::channel();
+                h.tx.send(Control::Approval {
+                    id: request_id,
+                    allow,
+                    reply: tx,
+                })
+                .await
+                .map_err(|_| "프로세스가 종료되었습니다")?;
+                rx.await
+                    .map_err(|_| "승인 응답 전 프로세스가 종료되었습니다")??;
+                Ok(ResponseBody::Ok)
+            }
+            Request::SetAgentIcon {
+                agent_id,
+                data_base64,
+            } => {
+                let _guard = self.running.lock().await;
+                let lookup = agent_id.clone();
+                access(&self.db, move |c| repository::get(c, &lookup)).await?;
+                let path = if let Some(data) = data_base64 {
+                    if data.len() > 2 * 1024 * 1024 * 4 / 3 + 4 {
+                        return Err("아이콘은 2 MiB 이하여야 합니다".into());
+                    }
+                    let bytes = STANDARD.decode(data).map_err(|_| "아이콘 인코딩 오류")?;
+                    repository::icon_format(&bytes)
+                        .ok_or("2 MiB 이하 PNG·JPEG·WebP만 지원합니다")?;
+                    let dir = self.root.join("icons");
+                    tokio::fs::create_dir_all(&dir)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let path = dir.join(format!(
+                        "{}.image",
+                        crate::server::new_token().map_err(|e| e.to_string())?
+                    ));
+                    tokio::fs::write(&path, bytes)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    Some(path.display().to_string())
+                } else {
+                    None
+                };
+                let new_path = path.clone();
+                let result = access(&self.db, move |c| {
+                    let old: Option<String> = c.query_row(
+                        "SELECT icon_path FROM agents WHERE id=?1",
+                        [&agent_id],
+                        |r| r.get(0),
+                    )?;
+                    c.execute(
+                        "UPDATE agents SET icon_path=?2,updated_at=?3 WHERE id=?1",
+                        rusqlite::params![agent_id, new_path, crate::now_ms()],
+                    )?;
+                    Ok((repository::get(c, &agent_id)?, old))
+                })
+                .await;
+                match result {
+                    Ok((agent, old)) => {
+                        if let Some(old) = old {
+                            let _ = tokio::fs::remove_file(old).await;
+                        }
+                        self.changed();
+                        Ok(ResponseBody::Agent { agent })
+                    }
+                    Err(e) => {
+                        if let Some(path) = path {
+                            let _ = tokio::fs::remove_file(path).await;
+                        }
+                        Err(e)
+                    }
+                }
+            }
+            _ => Err("지원하지 않는 에이전트 요청".into()),
+        }
+    }
+
+    /// 등록 목록 변경을 모든 연결에 알린다
+    fn changed(&self) {
+        let _ = self.events.send(DaemonEvent::AgentsChanged);
+    }
+
+    /// 중복 실행을 막고 마지막 세션을 재개하거나 새 프로세스를 시작한다
+    async fn prompt(&self, id: String, prompt: String) -> Result<ResponseBody, String> {
+        if prompt.trim().is_empty() || prompt.len() > 128 * 1024 {
+            return Err("지시는 비어 있지 않은 128 KiB 이하 텍스트여야 합니다".into());
+        }
+        let mut running = self.running.lock().await;
+        if running.get(&id).is_some_and(|h| h.tx.is_closed()) {
+            let h = running.remove(&id).unwrap();
+            let _ = h.task.await;
+        }
+        let lookup = id.clone();
+        let agent = access(&self.db, move |c| repository::get(c, &lookup)).await?;
+        let mut config = agent.config.clone();
+        validate(&mut config)?;
+        let source = agent.clone();
+        let (session, external) =
+            access(&self.db, move |c| repository::session(c, &source)).await?;
+        let active = running.get(&id).filter(|h| !h.tx.is_closed());
+        if active.is_some_and(|h| h.busy.load(Ordering::SeqCst)) {
+            return Err("현재 턴이 끝나거나 중지된 뒤 지시를 보내세요".into());
+        }
+        let ctx = Context {
+            db: self.db.clone(),
+            events: self.events.clone(),
+            agent,
+            session: session.clone(),
+            hooks: self.hooks.clone(),
+            hook_endpoint: self
+                .hook_endpoint
+                .read()
+                .map_err(|_| "훅 주소 잠금 실패")?
+                .clone(),
+        };
+        if let Some(h) = active {
+            h.busy.store(true, Ordering::SeqCst);
+            if h.tx.send(Control::Prompt(prompt)).await.is_err() {
+                h.busy.store(false, Ordering::SeqCst);
+                return Err("프로세스가 종료되었습니다. 다시 지시하세요".into());
+            }
+        } else {
+            let (tx, rx) = mpsc::channel(16);
+            let busy = Arc::new(AtomicBool::new(true));
+            let worker_busy = busy.clone();
+            let root = self.root.clone();
+            let shutdown = self.shutdown.clone();
+            let task = tokio::spawn(async move {
+                let busy = worker_busy;
+                let result = if ctx.agent.config.kind == AgentKind::Ollama {
+                    ollama(&ctx, &prompt, rx, shutdown).await
+                } else {
+                    process(&ctx, &root, external, &prompt, rx, busy.clone(), shutdown).await
+                };
+                ctx.clear_hooks().await;
+                if let Err(message) = result {
+                    let _ = ctx.emit(AgentEventBody::Error { message }).await;
+                    let _ = ctx
+                        .emit(AgentEventBody::State {
+                            status: "failed".into(),
+                        })
+                        .await;
+                }
+                busy.store(false, Ordering::SeqCst);
+            });
+            running.insert(id, Running { tx, busy, task });
+        }
+        Ok(ResponseBody::Session {
+            session_id: session,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// 실행이 없을 때만 프로세스를 정리하고 설정 변경을 허용한다
+async fn retire(running: &mut HashMap<String, Running>, id: &str) -> Result<(), String> {
+    if let Some(h) = running.get(id) {
+        if !h.tx.is_closed() && h.busy.load(Ordering::SeqCst) {
+            return Err("먼저 실행 중인 턴을 중지하세요".into());
+        }
+        if !h.tx.is_closed() {
+            let (tx, rx) = oneshot::channel();
+            let _ = h.tx.send(Control::Shutdown(tx)).await;
+            let _ = rx.await;
+        }
+    }
+    if let Some(h) = running.remove(id) {
+        let _ = h.task.await;
+    }
+    Ok(())
+}
+
+/// 사용자 입력을 검증하고 작업 폴더를 절대 경로로 정규화한다
+fn validate(config: &mut AgentConfig) -> Result<(), String> {
+    if config.name.trim().is_empty() || config.name.len() > 200 {
+        return Err("이름은 1~200바이트로 입력하세요".into());
+    }
+    if config.kind == AgentKind::Gemini {
+        return Err("Gemini 연동은 보류 중입니다".into());
+    }
+    let cwd = Path::new(&config.settings.cwd);
+    if !cwd.is_absolute() || !cwd.is_dir() {
+        return Err("존재하는 작업 폴더의 절대 경로를 입력하세요".into());
+    }
+    if config.settings.permission == PermissionMode::ReadOnly
+        && config.settings.sandbox == Sandbox::WorkspaceWrite
+        && config.kind == AgentKind::Codex
+    {
+        return Err("읽기 전용 권한에는 read-only 샌드박스를 선택하세요".into());
+    }
+    if config
+        .settings
+        .tools
+        .iter()
+        .any(|s| s.is_empty() || s.contains([',', '\n', '\r']))
+    {
+        return Err("도구 이름 형식이 올바르지 않습니다".into());
+    }
+    if config.kind == AgentKind::Custom {
+        let exe = config
+            .command
+            .first()
+            .ok_or("실행 파일과 인자 배열을 입력하세요")?;
+        if exe.is_empty()
+            || exe.contains("{prompt}")
+            || !config
+                .command
+                .iter()
+                .skip(1)
+                .any(|s| s.contains("{prompt}"))
+        {
+            return Err("실행 파일 뒤의 인자에 {prompt} 자리가 필요합니다".into());
+        }
+        if Path::new(exe)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+        {
+            return Err("사용자 정의 명령은 .cmd/.bat 대신 실행 파일을 지정하세요".into());
+        }
+    }
+    Ok(())
+}
+
+/// 한 세션의 DB 기록과 화면 전파를 묶는다
+struct Context {
+    db: Database,
+    events: broadcast::Sender<DaemonEvent>,
+    agent: Agent,
+    session: String,
+    hooks: HookWaiters,
+    hook_endpoint: Option<HookEndpoint>,
+}
+impl Context {
+    /// 세션 중단·종료 시 훅 HTTP 대기를 거부 응답으로 풀어준다
+    async fn clear_hooks(&self) {
+        self.hooks
+            .lock()
+            .await
+            .retain(|_, h| h.agent_id != self.agent.id);
+    }
+    /// 이벤트를 먼저 저장한 뒤 화면에 전파한다. 저장 실패는 실행을 실패시킨다.
+    async fn emit(&self, body: AgentEventBody) -> Result<(), String> {
+        let event = AgentEvent {
+            agent_id: self.agent.id.clone(),
+            session_id: self.session.clone(),
+            at_ms: crate::now_ms(),
+            body,
+        };
+        let stored = event.clone();
+        access(&self.db, move |c| repository::record(c, &stored)).await?;
+        let _ = self.events.send(DaemonEvent::AgentEvent { event });
+        Ok(())
+    }
+    /// 실행 상태와 사용자 지시를 기록한다
+    async fn begin(&self, prompt: &str) -> Result<(), String> {
+        self.emit(AgentEventBody::State {
+            status: "running".into(),
+        })
+        .await?;
+        self.emit(AgentEventBody::Message {
+            role: "user".into(),
+            text: prompt.into(),
+        })
+        .await
+    }
+}
+
+/// JSONL 한 줄을 stdin에 완전히 쓰고 flush한다
+async fn write_json(stdin: &mut ChildStdin, values: Vec<Value>) -> Result<(), String> {
+    for value in values {
+        let mut bytes = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
+        bytes.push(b'\n');
+        stdin.write_all(&bytes).await.map_err(|e| e.to_string())?;
+    }
+    stdin.flush().await.map_err(|e| e.to_string())
+}
+
+/// 역할을 세션 지시에 포함한다 (프로세스 셸 명령으로 조합하지 않는다)
+fn role_prompt(settings: &AgentSettings, prompt: &str) -> String {
+    if settings.role.is_empty() {
+        prompt.into()
+    } else {
+        format!("{}\n\n{}", settings.role, prompt)
+    }
+}
+
+/// Claude·Codex·사용자 정의 명령의 실행 인자를 구성한다
+async fn launch(
+    ctx: &Context,
+    root: &Path,
+    external: Option<String>,
+    prompt: &str,
+) -> Result<(tokio::process::Command, Option<Box<dyn AgentAdapter>>, bool), String> {
+    let config = &ctx.agent.config;
+    let s = &config.settings;
+    let (path, args, adapter, oneshot): (
+        PathBuf,
+        Vec<String>,
+        Option<Box<dyn AgentAdapter>>,
+        bool,
+    ) = match config.kind {
+        AgentKind::Claude => {
+            let dir = root.join("runtime");
+            tokio::fs::create_dir_all(&dir)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mcp = dir.join(format!("{}-mcp.json", ctx.agent.id));
+            tokio::fs::write(&mcp, b"{\"mcpServers\":{}}")
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut tools = s.tools.clone();
+            if s.permission == PermissionMode::ReadOnly {
+                tools.retain(|t| matches!(t.as_str(), "Read" | "Glob" | "Grep"));
+            }
+            let mut args = [
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--setting-sources",
+                "project",
+                "--strict-mcp-config",
+                "--mcp-config",
+            ]
+            .map(String::from)
+            .to_vec();
+            args.extend([
+                mcp.display().to_string(),
+                "--tools".into(),
+                tools.join(","),
+                "--permission-mode".into(),
+                "manual".into(),
+            ]);
+            if s.claude_hook {
+                let endpoint = ctx
+                    .hook_endpoint
+                    .as_ref()
+                    .ok_or("훅 서버 주소가 없습니다")?;
+                let settings = json!({"hooks":{"PermissionRequest":[{"matcher":"*","hooks":[{"type":"http","url":format!("{}/{}",endpoint.url,ctx.agent.id),"headers":{"Authorization":"Bearer $MONOCHROME_HOOK_TOKEN"},"allowedEnvVars":["MONOCHROME_HOOK_TOKEN"],"timeout":125,"onFailure":"block"}]}]}});
+                let hook_file = dir.join(format!("{}-hooks.json", ctx.agent.id));
+                tokio::fs::write(&hook_file, settings.to_string())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                args.extend(["--settings".into(), hook_file.display().to_string()]);
+            } else {
+                args.extend(["--permission-prompt-tool".into(), "stdio".into()]);
+            }
+            if let Some(id) = external {
+                args.extend(["--resume".into(), id]);
+            }
+            if !s.model.is_empty() {
+                args.extend(["--model".into(), s.model.clone()]);
+            }
+            (
+                detection::find_cli("claude").ok_or("Claude CLI가 없습니다")?,
+                args,
+                Some(Box::new(Claude::new())),
+                false,
+            )
+        }
+        AgentKind::Codex if !s.codex_exec => (
+            detection::find_cli("codex").ok_or("Codex CLI가 없습니다")?,
+            vec!["app-server".into()],
+            Some(Box::new(Codex::new(s.clone(), external))),
+            false,
+        ),
+        AgentKind::Codex => {
+            let mut args = vec!["exec".into()];
+            if let Some(id) = external {
+                args.extend(["resume".into(), id]);
+            } else {
+                args.extend([
+                    "--sandbox".into(),
+                    serde_json::to_value(s.sandbox)
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .into(),
+                ]);
+            }
+            args.extend(["--json".into(), "--skip-git-repo-check".into()]);
+            // exec resume에는 --sandbox가 없으므로 설정 인자로 현재 격리 수준을 다시 적용한다.
+            args.extend([
+                "-c".into(),
+                format!(
+                    "sandbox_mode={}",
+                    serde_json::to_value(s.sandbox).unwrap().as_str().unwrap()
+                ),
+            ]);
+            if !s.model.is_empty() {
+                args.extend(["--model".into(), s.model.clone()]);
+            }
+            args.push("-".into());
+            (
+                detection::find_cli("codex").ok_or("Codex CLI가 없습니다")?,
+                args,
+                Some(Box::new(CodexExec)),
+                true,
+            )
+        }
+        AgentKind::Custom => {
+            let args = config
+                .command
+                .iter()
+                .skip(1)
+                .map(|a| a.replace("{prompt}", &role_prompt(s, prompt)))
+                .collect();
+            (PathBuf::from(&config.command[0]), args, None, true)
+        }
+        _ => return Err("프로세스 실행을 지원하지 않는 종류".into()),
+    };
+    let mut cmd = detection::command(&path, &args)?;
+    cmd.current_dir(&s.cwd)
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1");
+    if config.kind == AgentKind::Claude && s.claude_hook {
+        cmd.env(
+            "MONOCHROME_HOOK_TOKEN",
+            &ctx.hook_endpoint
+                .as_ref()
+                .ok_or("훅 접속 정보가 없습니다")?
+                .token,
+        );
+    }
+    Ok((cmd, adapter, oneshot))
+}
+
+/// 프로세스를 관리하며 stdout·명령·주기적 한도 조회·종료 신호를 함께 처리한다
+async fn process(
+    ctx: &Context,
+    root: &Path,
+    external: Option<String>,
+    prompt: &str,
+    mut rx: mpsc::Receiver<Control>,
+    busy: Arc<AtomicBool>,
+    mut shutdown: watch::Receiver<bool>,
+) -> Result<(), String> {
+    let (mut cmd, mut adapter, oneshot) = launch(ctx, root, external, prompt).await?;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let _process_group = process_group::ProcessGroup::attach(&child)
+        .map_err(|e| format!("프로세스 그룹 설정 실패: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("stdin 파이프 누락")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("stdout 파이프 누락")?).split(b'\n');
+    // stderr를 계속 비워 파이프 교착을 막는다. 인증 정보가 있을 수 있어 원문을 로그에 쓰지 않는다.
+    let stderr = child.stderr.take().ok_or("stderr 파이프 누락")?;
+    let stderr_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(stderr);
+        let mut sink = tokio::io::sink();
+        let _ = tokio::io::copy(&mut reader, &mut sink).await;
+    });
+    ctx.begin(prompt).await?;
+    if let Some(a) = adapter.as_mut() {
+        write_json(&mut stdin, a.initialize()).await?;
+        write_json(
+            &mut stdin,
+            a.message(&role_prompt(&ctx.agent.config.settings, prompt))?,
+        )
+        .await?;
+    }
+    let mut stdin = Some(stdin);
+    if oneshot {
+        if ctx.agent.config.kind == AgentKind::Codex {
+            stdin
+                .as_mut()
+                .unwrap()
+                .write_all(role_prompt(&ctx.agent.config.settings, prompt).as_bytes())
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        drop(stdin.take());
+    }
+    let mut tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    let mut shutdown_reply = None;
+    let mut completed = false;
+    let result:Result<(),String>=async{
+        loop{tokio::select!{
+            line=stdout.next_segment()=>{
+                let Some(bytes)=line.map_err(|e|e.to_string())? else{
+                    let status=child.wait().await.map_err(|e|e.to_string())?;
+                    if !status.success(){return Err(format!("CLI가 종료 코드 {status}로 끝났습니다"));}
+                    if adapter.is_none(){ctx.emit(AgentEventBody::TurnCompleted{failed:false,usage_json:"null".into()}).await?;}
+                    else if !completed && busy.load(Ordering::SeqCst){return Err("턴 완료 이벤트 없이 CLI가 종료되었습니다".into());}
+                    break;
+                };
+                if bytes.is_empty(){continue;}
+                if bytes.len()>8*1024*1024{return Err("CLI 출력 한 줄이 8 MiB를 넘었습니다".into());}
+                if let Some(a)=adapter.as_mut(){
+                    let value:Value=serde_json::from_slice(&bytes).map_err(|e|format!("CLI JSON 형식이 바뀌었습니다: {e}"))?;
+                    let (events,send)=a.receive(&value)?;
+                    if let Some(input)=stdin.as_mut(){write_json(input,send).await?;}
+                    for event in events {
+                        let done=matches!(event,AgentEventBody::TurnCompleted{..});
+                        ctx.emit(event).await?;
+                        if done{completed=true;if !oneshot{busy.store(false,Ordering::SeqCst);}}
+                    }
+                }else{
+                    ctx.emit(AgentEventBody::Message{role:"assistant".into(),text:String::from_utf8_lossy(&bytes).into_owned()}).await?;
+                }
+            }
+            control=rx.recv()=>match control {
+                Some(Control::Prompt(prompt))=>{
+                    completed=false;ctx.begin(&prompt).await?;
+                    let a=adapter.as_mut().ok_or("입력 어댑터가 없습니다")?;
+                    write_json(stdin.as_mut().ok_or("stdin이 닫혔습니다")?,a.message(&role_prompt(&ctx.agent.config.settings,&prompt))?).await?;
+                }
+                Some(Control::Approval{id,allow,reply})=>{
+                    let answer=async{
+                        let value=adapter.as_mut().ok_or("승인 기능이 없습니다")?.approval(&id,allow)?;
+                        write_json(stdin.as_mut().ok_or("stdin이 닫혔습니다")?,vec![value]).await?;
+                        ctx.emit(AgentEventBody::ApprovalResolved{request_id:id,allow}).await
+                    }.await;
+                    let _=reply.send(answer);
+                }
+                Some(Control::Stop)=>{
+                    let interrupt=adapter.as_mut().and_then(|a|a.interrupt());
+                    if let (Some(value),Some(input))=(interrupt,stdin.as_mut()){write_json(input,vec![value]).await?;}
+                    else{ctx.emit(AgentEventBody::State{status:"stopped".into()}).await?;break;}
+                }
+                Some(Control::Shutdown(reply))=>{shutdown_reply=Some(reply);break;}
+                None=>break,
+            },
+            _=tick.tick()=>{
+                if let (Some(a),Some(input))=(adapter.as_mut(),stdin.as_mut())
+                    && let Some(value)=a.usage(){write_json(input,vec![value]).await?;
+                }
+            }
+            _=shutdown.changed()=>{ctx.emit(AgentEventBody::State{status:"stopped".into()}).await?;break;}
+        }}
+        Ok(())
+    }.await;
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    stderr_task.abort();
+    let _ = stderr_task.await;
+    if let Some(reply) = shutdown_reply {
+        let _ = reply.send(());
+    }
+    result
+}
+
+/// Ollama의 대화 결과를 기록한다. API 요청을 중단하면 모델 생성도 연결 종료로 취소된다.
+async fn ollama(
+    ctx: &Context,
+    prompt: &str,
+    mut rx: mpsc::Receiver<Control>,
+    mut shutdown: watch::Receiver<bool>,
+) -> Result<(), String> {
+    ctx.begin(prompt).await?;
+    let id = ctx.agent.id.clone();
+    let (events, _) = access(&ctx.db, move |c| repository::history(c, &id)).await?;
+    let mut messages = vec![];
+    if !ctx.agent.config.settings.role.is_empty() {
+        messages.push(json!({"role":"system","content":ctx.agent.config.settings.role}));
+    }
+    for e in events {
+        if let AgentEventBody::Message { role, text } = e.body {
+            messages.push(json!({"role":role,"content":text}));
+        }
+    }
+    let request = async {
+        let response=reqwest::Client::builder().no_proxy().build().map_err(|e|e.to_string())?.post("http://127.0.0.1:11434/api/chat")
+            .json(&json!({"model":ctx.agent.config.settings.model,"messages":messages,"stream":false}))
+            .timeout(Duration::from_secs(240)).send().await.map_err(|e|e.to_string())?.error_for_status().map_err(|e|e.to_string())?;
+        let value: Value = response.json().await.map_err(|e| e.to_string())?;
+        let text = value["message"]["content"]
+            .as_str()
+            .ok_or("Ollama 응답 형식이 바뀌었습니다")?;
+        ctx.emit(AgentEventBody::Message {
+            role: "assistant".into(),
+            text: text.into(),
+        })
+        .await?;
+        ctx.emit(AgentEventBody::TurnCompleted{failed:false,usage_json:json!({"prompt_eval_count":value["prompt_eval_count"],"eval_count":value["eval_count"]}).to_string()}).await
+    };
+    tokio::select! {
+        result=request=>result,
+        _=shutdown.changed()=>ctx.emit(AgentEventBody::State{status:"stopped".into()}).await,
+        control=rx.recv()=>{if let Some(Control::Shutdown(reply))=control{let _=reply.send(());}ctx.emit(AgentEventBody::State{status:"stopped".into()}).await}
+    }
+}

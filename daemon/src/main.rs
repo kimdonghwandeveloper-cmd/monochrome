@@ -102,10 +102,26 @@ async fn run(args: Args) -> io::Result<()> {
 
     let stdin_closed = args.watch_stdin.then(watch_stdin);
     let token = server::new_token()?;
+    let hook_token = server::new_token()?;
+    let listener = server::bind(args.port.unwrap_or(config.server.port)).await?;
+    let port = listener.local_addr()?.port();
+    // 앱 전용 훅만 이 토큰을 환경변수로 전달받는다. 사용자 설정에는 기록하지 않는다.
+    // 자식 프로세스 환경은 실행 시 직접 구성한다.
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    // 이전 데몬이 비정상 종료됐을 때 남은 실행 상태를 정리한다.
+    monochrome_daemon::repository::recover(&conn).map_err(io::Error::other)?;
+    let db = Arc::new(Mutex::new(conn));
+    let agents = Arc::new(monochrome_daemon::agents::Manager::new(
+        db.clone(),
+        paths.root().to_path_buf(),
+        shutdown_rx.clone(),
+    ));
+    agents.configure_hook(port, hook_token.clone());
     let state = Arc::new(AppState {
-        db: Arc::new(Mutex::new(conn)),
+        db,
+        agents: agents.clone(),
         token: token.clone(),
+        hook_token,
         info: DaemonInfo {
             version: VERSION.to_string(),
             data_dir: paths.root().display().to_string(),
@@ -115,8 +131,6 @@ async fn run(args: Args) -> io::Result<()> {
         shutdown: shutdown_rx.clone(),
     });
 
-    let listener = server::bind(args.port.unwrap_or(config.server.port)).await?;
-    let port = listener.local_addr()?.port();
     let mut graceful = shutdown_rx;
     let server_task = tokio::spawn(async move {
         axum::serve(listener, server::router(state))
@@ -131,6 +145,12 @@ async fn run(args: Args) -> io::Result<()> {
 
     wait_for_shutdown(stdin_closed).await;
     let _ = shutdown_tx.send(true);
+    if tokio::time::timeout(Duration::from_secs(3), agents.wait_stopped())
+        .await
+        .is_err()
+    {
+        tracing::warn!("에이전트 종료 대기 시간 초과");
+    }
     // 열린 연결이 정리되기를 잠깐 기다리고, 넘으면 그대로 끝낸다
     match tokio::time::timeout(Duration::from_secs(3), server_task).await {
         Ok(Ok(Err(e))) => tracing::error!(error = %e, "서버 오류"),

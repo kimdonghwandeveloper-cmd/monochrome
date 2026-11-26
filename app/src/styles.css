@@ -187,3 +187,34 @@ body {
   border-radius: 999px;
   font-size: 12px;
 }
+
+/* 연결 설정과 세션 확인 화면 */
+button, .upload-button { background: var(--bg-hover); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 7px 12px; cursor: pointer; font: inherit; }
+button:hover, .upload-button:hover { border-color: var(--accent); }
+button:disabled { opacity: .45; cursor: default; }
+button[aria-pressed="true"] { border-color: var(--accent); background: var(--border); }
+button.danger, .warning { color: var(--warn); }
+input, select, textarea { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; font: inherit; width: 100%; }
+textarea { resize: vertical; min-height: 70px; }
+input[type="checkbox"] { width: auto; }
+label { display: grid; gap: 5px; }
+a { color: var(--accent); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+.agent-form { display: grid; gap: 14px; max-width: 760px; }
+.agent-form button { justify-self: start; }
+.integration { margin-bottom: 20px; }
+.agent-heading { display: flex; gap: 12px; align-items: center; }
+.agent-heading h2 { color: var(--text); margin: 0; font-size: 17px; }
+.agent-heading p { overflow-wrap: anywhere; }
+.agent-icon { width: 42px; height: 42px; object-fit: cover; border-radius: 10px; flex-shrink: 0; }
+.initials { display: grid; place-items: center; background: var(--border); font-weight: 600; }
+.upload-button input { width: 160px; font-size: 11px; }
+.agent-session { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 8px; }
+.usage-windows { margin: 10px 0; font-size: 12px; }
+.session-log { max-height: 340px; overflow: auto; background: var(--bg); padding: 12px; border-radius: var(--radius); margin: 12px 0; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 Consolas, "Malgun Gothic", monospace; }
+.session-log pre { border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+.approval { border: 1px solid var(--warn); padding: 12px; border-radius: var(--radius); margin: 12px 0; }
+
+.check { display: flex; align-items: center; gap: 8px; }
+.check input { flex: 0 0 auto; margin: 0; }

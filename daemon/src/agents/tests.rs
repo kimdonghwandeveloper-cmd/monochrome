@@ -1,0 +1,240 @@
+//! 모델을 실행하지 않는 프로토콜·저장·입력 경계 회귀 테스트.
+use super::*;
+
+/// Phase 1 실제 출력에서 필요한 필드만 남긴 JSONL을 읽는다
+fn fixture(source: &str) -> Vec<Value> {
+    source
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect()
+}
+
+/// Claude의 도구·승인·세션·한도·토큰 사용량이 보존되는지 확인한다
+#[test]
+fn claude_real_output_and_permissions() {
+    let mut a = Claude::new();
+    let mut events = vec![];
+    let mut approval = None;
+    for v in fixture(include_str!("../../tests/fixtures/claude.jsonl")) {
+        let (mut items, _) = a.receive(&v).unwrap();
+        if let Some(id) = v["request_id"].as_str() {
+            let response = a.approval(id, true).unwrap();
+            assert_eq!(
+                response["response"]["response"]["updatedInput"],
+                v["request"]["input"]
+            );
+            assert!(a.approval(id, false).is_err());
+            approval = Some(response);
+        }
+        events.append(&mut items);
+    }
+    assert!(approval.is_some());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, AgentEventBody::Session { .. }))
+            .count(),
+        1
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e,AgentEventBody::Tool{name,..} if name=="Write"))
+    );
+    assert!(events.iter().any(|e|matches!(e,AgentEventBody::Usage{windows} if windows.len()==2 && windows[0].used_percent==1. && windows[0].resets_at_ms==Some(1795669800000))));
+    assert!(events.iter().any(|e|matches!(e,AgentEventBody::TurnCompleted{failed:false,usage_json} if usage_json.contains("input_tokens"))));
+    a.receive(&json!({"type":"control_request","request_id":"deny","request":{"subtype":"can_use_tool","input":{}}})).unwrap();
+    assert_eq!(
+        a.approval("deny", false).unwrap()["response"]["response"]["behavior"],
+        "deny"
+    );
+}
+
+/// app-server의 초기화·재개·사용량·승인 id 0·턴 중단을 확인한다
+#[test]
+fn codex_real_output_and_handshake() {
+    let mut a = Codex::new(AgentSettings::default(), Some("saved-thread".into()));
+    assert_eq!(a.initialize()[0]["method"], "initialize");
+    assert!(a.message("queued").unwrap().is_empty());
+    let (_, send) = a.receive(&json!({"id":1,"result":{}})).unwrap();
+    assert_eq!(send[0]["method"], "initialized");
+    assert_eq!(send[1]["method"], "thread/resume");
+    assert_eq!(send[1]["params"]["threadId"], "saved-thread");
+    let values = fixture(include_str!("../../tests/fixtures/codex.jsonl"));
+    let mut events = vec![];
+    for mut v in values {
+        if v["result"].get("thread").is_some() {
+            v["id"] = send[1]["id"].clone();
+        }
+        if v["result"].get("rateLimits").is_some() {
+            v["id"] = send[2]["id"].clone();
+        }
+        let (mut items, follow) = a.receive(&v).unwrap();
+        if v["result"].get("thread").is_some() {
+            assert_eq!(follow[0]["method"], "turn/start");
+            assert_eq!(follow[0]["params"]["input"][0]["text"], "queued");
+        }
+        if v["method"] == "item/commandExecution/requestApproval" {
+            let response = a.approval(&v["id"].to_string(), false).unwrap();
+            assert_eq!(response["id"], 0);
+            assert_eq!(response["result"]["decision"], "decline");
+        }
+        events.append(&mut items);
+    }
+    assert!(events.iter().any(|e|matches!(e,AgentEventBody::Usage{windows} if windows.len()==1 && windows[0].window_minutes==Some(10080))));
+    assert!(
+        events.iter().any(
+            |e| matches!(e,AgentEventBody::Tool{detail,..} if detail.contains("원문 복원 불가"))
+        )
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEventBody::TurnCompleted { failed: false, .. }))
+    );
+    a.receive(&json!({"method":"turn/started","params":{"turn":{"id":"t"}}}))
+        .unwrap();
+    assert_eq!(a.interrupt().unwrap()["params"]["turnId"], "t");
+    let (_, reply) = a
+        .receive(&json!({"id":99,"method":"tool/requestUserInput","params":{}}))
+        .unwrap();
+    assert_eq!(reply[0]["error"]["code"], -32601);
+}
+
+/// exec 대안에서도 스레드와 최종 메시지를 복원한다
+#[test]
+fn codex_exec_real_output() {
+    let mut a = CodexExec;
+    let mut events = vec![];
+    for v in fixture(include_str!("../../tests/fixtures/codex-exec.jsonl")) {
+        events.extend(a.receive(&v).unwrap().0);
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEventBody::Session { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEventBody::TurnCompleted { .. }))
+    );
+    assert!(a.approval("0", true).is_err());
+}
+
+/// 승인·사용량이 세션과 함께 저장되고 폴더 변경 시 다른 세션을 만드는지 확인한다
+#[test]
+fn persistence_resume_usage_and_approval() {
+    let root = crate::test_support::temp_dir("agent-persistence");
+    let conn = crate::db::open(&root.join("test.db")).unwrap();
+    let config = AgentConfig {
+        kind: AgentKind::Claude,
+        name: "test".into(),
+        command: vec![],
+        settings: AgentSettings {
+            cwd: root.display().to_string(),
+            ..Default::default()
+        },
+    };
+    let mut agent = repository::save(&conn, "agent", &config, true).unwrap();
+    let (session, _) = repository::session(&conn, &agent).unwrap();
+    for body in [
+        AgentEventBody::Session {
+            external_id: "cli-session".into(),
+        },
+        AgentEventBody::Approval {
+            request_id: "r".into(),
+            tool: "Write".into(),
+            input_json: "{}".into(),
+        },
+        AgentEventBody::Usage {
+            windows: vec![UsageWindow {
+                label: "weekly".into(),
+                window_minutes: Some(10080),
+                used_percent: 15.,
+                resets_at_ms: Some(100000),
+                source: "test".into(),
+            }],
+        },
+    ] {
+        repository::record(
+            &conn,
+            &AgentEvent {
+                agent_id: "agent".into(),
+                session_id: session.clone(),
+                at_ms: 10,
+                body,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        repository::session(&conn, &agent).unwrap().1.as_deref(),
+        Some("cli-session")
+    );
+    assert_eq!(
+        conn.query_row("SELECT status FROM sessions", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "waiting"
+    );
+    repository::record(
+        &conn,
+        &AgentEvent {
+            agent_id: "agent".into(),
+            session_id: session.clone(),
+            at_ms: 20,
+            body: AgentEventBody::State {
+                status: "stopped".into(),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        conn.query_row("SELECT resolved_at FROM notifications", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        20
+    );
+    let (events, usage) = repository::history(&conn, "agent").unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(usage[0].used_percent, 15.);
+    conn.execute(
+        "UPDATE sessions SET status='running' WHERE id=?1",
+        [&session],
+    )
+    .unwrap();
+    repository::recover(&conn).unwrap();
+    assert!(
+        matches!(&repository::history(&conn,"agent").unwrap().0.last().unwrap().body,AgentEventBody::State{status} if status=="stopped")
+    );
+    agent.config.settings.cwd.push_str("/other");
+    assert_ne!(repository::session(&conn, &agent).unwrap().0, session);
+    conn.execute("DELETE FROM agents WHERE id='agent'", [])
+        .unwrap();
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM agent_events", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+/// 임의 세션 경로·빈 지시·잘못된 명령 템플릿·SVG 아이콘을 거부한다
+#[test]
+fn config_and_icon_boundaries() {
+    let mut config = AgentConfig {
+        kind: AgentKind::Custom,
+        name: "custom".into(),
+        command: vec!["tool.exe".into(), "{prompt}".into()],
+        settings: AgentSettings::default(),
+    };
+    assert!(validate(&mut config).is_err());
+    config.settings.cwd = crate::test_support::temp_dir("config-boundary")
+        .display()
+        .to_string();
+    assert!(validate(&mut config).is_ok());
+    config.command[0] = "tool.cmd".into();
+    assert!(validate(&mut config).is_err());
+    assert!(repository::icon_format(b"<svg></svg>").is_none());
+    assert!(repository::icon_format(&vec![0; 2 * 1024 * 1024 + 1]).is_none());
+}

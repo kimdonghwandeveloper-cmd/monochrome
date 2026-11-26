@@ -32,9 +32,17 @@ async fn start_server(name: &str) -> (u16, String, watch::Sender<bool>) {
     let conn = db::open(&paths.database_file()).unwrap();
     let token = server::new_token().unwrap();
     let (tx, rx) = watch::channel(false);
+    let db = Arc::new(Mutex::new(conn));
+    let agents = Arc::new(monochrome_daemon::agents::Manager::new(
+        db.clone(),
+        paths.root().to_path_buf(),
+        rx.clone(),
+    ));
     let state = Arc::new(AppState {
-        db: Arc::new(Mutex::new(conn)),
+        db,
+        agents,
         token: token.clone(),
+        hook_token: format!("hook-{token}"),
         info: DaemonInfo {
             version: "test".into(),
             data_dir: paths.root().display().to_string(),
@@ -137,6 +145,29 @@ async fn websocket_requires_token() {
             other => panic!("401이 아님: {other:?}"),
         }
     }
+}
+
+/// HTTP 승인 훅도 토큰이 없으면 거부하고, 등록되지 않은 세션은 받아들이지 않는다
+#[tokio::test]
+async fn permission_hook_requires_token_and_active_session() {
+    let (port, token, _shutdown) = start_server("hook-token").await;
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{port}/hooks/claude/missing");
+    let response = client
+        .post(&url)
+        .json(&serde_json::json!({"hook_event_name":"PermissionRequest"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+    let response = client
+        .post(&url)
+        .bearer_auth(format!("hook-{token}"))
+        .json(&serde_json::json!({"hook_event_name":"PermissionRequest"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
 }
 
 /// 종료 신호를 보내면 열린 연결이 닫히는지 확인한다
