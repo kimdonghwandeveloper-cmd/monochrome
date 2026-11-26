@@ -19,3 +19,13 @@ export function approvalLabel(tool: string): string {
   if (tool === "item/fileChange/requestApproval") return "파일 변경";
   return tool || "도구 실행";
 }
+
+/** 큰 원문 JSON을 스크롤하기 전에 실행 명령·대상 경로·사유를 확인하게 한다. */
+export function approvalSummary(raw: string): [string, string][] {
+  try {
+    const input = JSON.parse(raw);
+    if (!input || typeof input !== "object" || Array.isArray(input)) return [];
+    return [["명령", input.command], ["대상 경로", input.file_path ?? input.path ?? input.grantRoot], ["요청 사유", input.reason]]
+      .filter((entry): entry is [string, string] => typeof entry[1] === "string" && !!entry[1].trim());
+  } catch { return []; }
+}

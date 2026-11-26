@@ -3,7 +3,7 @@ import { daemon, useConnectionState } from "../daemon";
 import type { Agent } from "../shared/Agent";
 import type { PendingApproval } from "../shared/PendingApproval";
 import type { ApprovalDecision } from "../shared/ApprovalDecision";
-import { approvalInput, approvalLabel, orderApprovals } from "./approvalQueueState";
+import { approvalInput, approvalLabel, approvalSummary, orderApprovals } from "./approvalQueueState";
 
 /** 재연결·별도 화면의 응답·실행 종료를 반영한 공통 승인 대기열을 표시한다. */
 export default function ApprovalQueue({ agents, agentId }: { agents: Agent[]; agentId?: string }) {
@@ -73,6 +73,7 @@ export default function ApprovalQueue({ agents, agentId }: { agents: Agent[]; ag
         <div className="approval-request-heading"><strong>{agent?.config.name ?? item.agent_id} · {approvalLabel(item.tool)}</strong><time dateTime={new Date(item.created_at_ms).toISOString()}>{new Date(item.created_at_ms).toLocaleString()}</time></div>
         <p className="muted">작업 폴더: {agent?.config.settings.cwd ?? "확인 불가"}</p>
         {agent?.config.kind === "codex" && <p className="warning">샌드박스: {agent.config.settings.sandbox} · 승인은 샌드박스 설정을 변경하지 않습니다. 허용 후에도 접근 제한으로 실패할 수 있습니다.</p>}
+        <dl className="approval-target">{approvalSummary(item.input_json).map(([label, text]) => <div key={label}><dt>{label}</dt><dd>{text}</dd></div>)}</dl>
         <pre className="approval-input">{input.text}</pre>{input.truncated && <p className="warning">표시 한도를 넘어 본문 일부를 생략했습니다. 전체 내용은 에이전트 세션 기록에서 확인하세요.</p>}
         <p className="muted approval-scope">{item.session_scope ?? "이 요청은 한 번 승인 또는 거부만 지원합니다."}</p>
         <div className="actions"><button disabled={!ready} onClick={() => void resolve(item, "allow")}>한 번 승인</button><button disabled={!ready} onClick={() => void resolve(item, "deny")}>거부</button>{item.session_scope && <button disabled={!ready} onClick={() => void resolve(item, "allow_session")}>항상 허용 · 현재 세션</button>}</div>
