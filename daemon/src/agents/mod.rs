@@ -26,7 +26,10 @@ use tokio::{
 /// 에이전트 프로세스에 보내는 명령
 enum Control {
     Prompt(String),
-    Stop,
+    Halt {
+        pause: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     Approval {
         id: String,
         allow: bool,
@@ -241,14 +244,31 @@ impl Manager {
                 self.changed();
                 Ok(ResponseBody::Ok)
             }
-            Request::SendPrompt { agent_id, prompt } => self.prompt(agent_id, prompt).await,
-            Request::StopAgent { agent_id } => {
-                let running = self.running.lock().await;
-                let h = running.get(&agent_id).ok_or("실행 중인 세션이 없습니다")?;
-                h.tx.send(Control::Stop)
-                    .await
-                    .map_err(|_| "프로세스가 종료되었습니다")?;
-                Ok(ResponseBody::Ok)
+            Request::SendPrompt { agent_id, prompt } => {
+                let mut running = self.running.lock().await;
+                self.prompt(&mut running, agent_id, prompt, false).await
+            }
+            Request::PauseAgent { agent_id } => self.halt(agent_id, true).await,
+            Request::StopAgent { agent_id } => self.halt(agent_id, false).await,
+            Request::ResumeAgent { agent_id } => {
+                let mut running = self.running.lock().await;
+                let lookup = agent_id.clone();
+                let (agent, prompt) = access(&self.db, move |c| {
+                    Ok((
+                        repository::get(c, &lookup)?,
+                        repository::paused_prompt(c, &lookup)?,
+                    ))
+                })
+                .await?;
+                let original = prompt.ok_or("일시정지한 작업이 없습니다")?;
+                let prefix = "일시정지한 이전 작업을 이어서 진행하세요. 기존 대화와 파일 상태를 먼저 확인하고 이미 끝낸 작업은 반복하지 마세요.\n\n이전 지시:\n";
+                let prompt =
+                    if agent.config.kind == AgentKind::Custom || original.starts_with(prefix) {
+                        original
+                    } else {
+                        format!("{prefix}{original}")
+                    };
+                self.prompt(&mut running, agent_id, prompt, true).await
             }
             Request::ResolveApproval {
                 agent_id,
@@ -366,11 +386,16 @@ impl Manager {
     }
 
     /// 중복 실행을 막고 마지막 세션을 재개하거나 새 프로세스를 시작한다
-    async fn prompt(&self, id: String, prompt: String) -> Result<ResponseBody, String> {
-        if prompt.trim().is_empty() || prompt.len() > 128 * 1024 {
+    async fn prompt(
+        &self,
+        running: &mut HashMap<String, Running>,
+        id: String,
+        prompt: String,
+        resumed: bool,
+    ) -> Result<ResponseBody, String> {
+        if prompt.trim().is_empty() || prompt.len() > 128 * 1024 + if resumed { 512 } else { 0 } {
             return Err("지시는 비어 있지 않은 128 KiB 이하 텍스트여야 합니다".into());
         }
-        let mut running = self.running.lock().await;
         if running.get(&id).is_some_and(|h| h.tx.is_closed()) {
             let h = running.remove(&id).unwrap();
             let _ = h.task.await;
@@ -405,6 +430,10 @@ impl Manager {
                 return Err("프로세스가 종료되었습니다. 다시 지시하세요".into());
             }
         } else {
+            ctx.emit(AgentEventBody::State {
+                status: "starting".into(),
+            })
+            .await?;
             let (tx, rx) = mpsc::channel(16);
             let busy = Arc::new(AtomicBool::new(true));
             let worker_busy = busy.clone();
@@ -433,6 +462,56 @@ impl Manager {
         Ok(ResponseBody::Session {
             session_id: session,
         })
+    }
+
+    /// 실행 종료와 기록 저장을 확인한 뒤 일시정지·중지 응답을 돌려준다.
+    async fn halt(&self, id: String, pause: bool) -> Result<ResponseBody, String> {
+        let mut running = self.running.lock().await;
+        if let Some(h) = running.get(&id)
+            && !h.tx.is_closed()
+            && h.busy.load(Ordering::SeqCst)
+        {
+            let (tx, rx) = oneshot::channel();
+            h.tx.send(Control::Halt { pause, reply: tx })
+                .await
+                .map_err(|_| "프로세스가 종료되었습니다")?;
+            rx.await
+                .map_err(|_| "실행 종료 전에 프로세스가 종료되었습니다")??;
+            if let Some(h) = running.remove(&id) {
+                let _ = h.task.await;
+            }
+            return Ok(ResponseBody::Ok);
+        }
+        let lookup = id.clone();
+        let (agent, paused) = access(&self.db, move |c| {
+            Ok((
+                repository::get(c, &lookup)?,
+                repository::paused_prompt(c, &lookup)?.is_some(),
+            ))
+        })
+        .await?;
+        if !pause && paused {
+            retire(&mut running, &id).await?;
+            let (session, _) = access(&self.db, move |c| repository::session(c, &agent)).await?;
+            let event = AgentEvent {
+                agent_id: id,
+                session_id: session,
+                at_ms: crate::now_ms(),
+                body: AgentEventBody::State {
+                    status: "stopped".into(),
+                },
+            };
+            let stored = event.clone();
+            access(&self.db, move |c| repository::record(c, &stored)).await?;
+            let _ = self.events.send(DaemonEvent::AgentEvent { event });
+            return Ok(ResponseBody::Ok);
+        }
+        Err(if pause {
+            "일시정지할 실행 중인 턴이 없습니다"
+        } else {
+            "중지할 실행 중인 턴이 없습니다"
+        }
+        .into())
     }
 }
 
@@ -769,12 +848,15 @@ async fn process(
         Duration::from_secs(60),
     );
     let mut shutdown_reply = None;
+    let mut halt_reply = None;
+    let mut halt_deadline = tokio::time::Instant::now();
     let mut completed = false;
     let result:Result<(),String>=async{
-        loop{tokio::select!{
+        'running: loop{tokio::select!{
             line=stdout.next_segment()=>{
                 let Some(bytes)=line.map_err(|e|e.to_string())? else{
                     let status=child.wait().await.map_err(|e|e.to_string())?;
+                    if halt_reply.is_some(){break;}
                     if !status.success(){return Err(format!("CLI가 종료 코드 {status}로 끝났습니다"));}
                     if adapter.is_none(){ctx.emit(AgentEventBody::TurnCompleted{failed:false,usage_json:"null".into()}).await?;}
                     else if !completed && busy.load(Ordering::SeqCst){return Err("턴 완료 이벤트 없이 CLI가 종료되었습니다".into());}
@@ -788,6 +870,10 @@ async fn process(
                     if let Some(input)=stdin.as_mut(){write_json(input,send).await?;}
                     for event in events {
                         let done=matches!(event,AgentEventBody::TurnCompleted{..});
+                        if halt_reply.is_some() {
+                            if done { break 'running; }
+                            if matches!(event,AgentEventBody::Approval{..}|AgentEventBody::ApprovalResolved{..}|AgentEventBody::State{..}) { continue; }
+                        }
                         ctx.emit(event).await?;
                         if done{completed=true;if !oneshot{busy.store(false,Ordering::SeqCst);}}
                     }
@@ -809,10 +895,13 @@ async fn process(
                     }.await;
                     let _=reply.send(answer);
                 }
-                Some(Control::Stop)=>{
+                Some(Control::Halt{pause,reply})=>{
+                    if completed || !busy.load(Ordering::SeqCst){let _=reply.send(Err("현재 턴이 이미 종료되었습니다".into()));continue;}
+                    halt_reply=Some((pause,reply));
+                    halt_deadline=tokio::time::Instant::now()+Duration::from_secs(2);
                     let interrupt=adapter.as_mut().and_then(|a|a.interrupt());
                     if let (Some(value),Some(input))=(interrupt,stdin.as_mut()){write_json(input,vec![value]).await?;}
-                    else{ctx.emit(AgentEventBody::State{status:"stopped".into()}).await?;break;}
+                    else{break;}
                 }
                 Some(Control::Shutdown(reply))=>{shutdown_reply=Some(reply);break;}
                 None=>break,
@@ -822,14 +911,34 @@ async fn process(
                     && let Some(value)=a.usage(){write_json(input,vec![value]).await?;
                 }
             }
+            _=tokio::time::sleep_until(halt_deadline),if halt_reply.is_some()=>{break;}
             _=shutdown.changed()=>{ctx.emit(AgentEventBody::State{status:"stopped".into()}).await?;break;}
         }}
         Ok(())
     }.await;
     let _ = child.kill().await;
     let _ = child.wait().await;
+    // Job 핸들을 닫아 CLI가 띄운 하위 프로세스까지 정리한 후 상태를 알린다.
+    drop(_process_group);
     stderr_task.abort();
     let _ = stderr_task.await;
+    ctx.clear_hooks().await;
+    if let Some((pause, reply)) = halt_reply {
+        let halted = async {
+            result?;
+            ctx.emit(if pause {
+                AgentEventBody::Paused
+            } else {
+                AgentEventBody::State {
+                    status: "stopped".into(),
+                }
+            })
+            .await
+        }
+        .await;
+        let _ = reply.send(halted.clone());
+        return halted;
+    }
     if let Some(reply) = shutdown_reply {
         let _ = reply.send(());
     }
@@ -873,6 +982,16 @@ async fn ollama(
     tokio::select! {
         result=request=>result,
         _=shutdown.changed()=>ctx.emit(AgentEventBody::State{status:"stopped".into()}).await,
-        control=rx.recv()=>{if let Some(Control::Shutdown(reply))=control{let _=reply.send(());}ctx.emit(AgentEventBody::State{status:"stopped".into()}).await}
+        control=rx.recv()=>{
+            ctx.clear_hooks().await;
+            match control {
+                Some(Control::Halt{pause,reply})=>{
+                    let result=ctx.emit(if pause {AgentEventBody::Paused} else {AgentEventBody::State{status:"stopped".into()}}).await;
+                    let _=reply.send(result.clone());result
+                }
+                Some(Control::Shutdown(reply))=>{let result=ctx.emit(AgentEventBody::State{status:"stopped".into()}).await;let _=reply.send(());result}
+                _=>ctx.emit(AgentEventBody::State{status:"stopped".into()}).await,
+            }
+        }
     }
 }

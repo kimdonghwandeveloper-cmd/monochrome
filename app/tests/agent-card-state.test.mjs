@@ -66,3 +66,18 @@ test("누락·비정상 사용률을 실제 0%로 표시하지 않음", () => {
   assert.equal(highestUsage([], 1000), undefined);
   assert.equal(highestUsage([{ used_percent: NaN }, { used_percent: -1 }], 1000), undefined);
 });
+
+test("일시정지는 지시를 보존하고 승인을 비우며 재개·중지와 구분", () => {
+  let state = applyCardEvent(emptyCardState(), event({ type: "message", role: "user", text: "진행하던 작업" }));
+  state = applyCardEvent(state, event({ type: "approval", request_id: "a", tool: "Write", input_json: "{}" }));
+  state = applyCardEvent(state, event({ type: "paused" }));
+  assert.equal(state.status, "paused");
+  assert.equal(state.task, "진행하던 작업");
+  assert.deepEqual(state.approvals, {});
+  state = applyCardEvent(state, event({ type: "usage", windows: [] }));
+  assert.equal(state.status, "paused");
+  const resumed = applyCardEvent(state, event({ type: "state", status: "starting" }));
+  assert.equal(resumed.status, "starting");
+  const stopped = applyCardEvent(state, event({ type: "state", status: "stopped" }));
+  assert.equal(stopped.status, "stopped");
+});

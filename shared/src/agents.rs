@@ -114,6 +114,8 @@ pub enum AgentEventBody {
     State {
         status: String,
     },
+    /// 실행 프로세스가 정리됐으며 사용자의 재개를 기다린다
+    Paused,
     Message {
         role: String,
         text: String,

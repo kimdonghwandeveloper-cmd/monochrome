@@ -3,6 +3,7 @@ import { daemon, useConnectionState } from "../daemon";
 import type { Agent } from "../shared/Agent";
 import type { AgentEvent } from "../shared/AgentEvent";
 import { applyCardEvent, emptyCardState, highestUsage, statusLabel } from "./agentCardState";
+import AgentExecutionControls from "./AgentExecutionControls";
 
 /** 저장 기록을 읽는 동안 받은 이벤트를 재생해 누락 없이 카드 한 개를 표시한다. */
 export default function AgentCard({ agent }: { agent: Agent }) {
@@ -61,5 +62,6 @@ export default function AgentCard({ agent }: { agent: Agent }) {
         <p className="muted usage-note">{usage.resets_at_ms !== null ? `${usage.resets_at_ms <= now ? "초기화 시각 지남" : "초기화"} · ${new Date(usage.resets_at_ms).toLocaleString()}` : "초기화 시각 미확인"}</p>
       </> : <p className="muted">사용량 확인 전</p>}
     </div>
+    <AgentExecutionControls agent={agent} status={state.status} ready={connected && loaded && !error} />
   </article>;
 }

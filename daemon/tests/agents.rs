@@ -249,3 +249,156 @@ async fn icon_upload_round_trip() {
         0
     );
 }
+
+/// 일시정지는 프로세스를 정리하고 같은 지시·세션으로 한 번만 재개한다.
+#[tokio::test]
+async fn pause_resume_preserves_session_and_rejects_duplicate_resume() {
+    let (manager, agent, shutdown) = setup("custom-pause-resume", true).await;
+    let mut rx = manager.events.subscribe();
+    let ResponseBody::Session { session_id } = manager
+        .request(Request::SendPrompt {
+            agent_id: agent.id.clone(),
+            prompt: "PAUSE_RESUME_CHECK".into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("세션 응답 누락")
+    };
+    until(
+        &mut rx,
+        |b| matches!(b, AgentEventBody::Message {role, ..} if role == "assistant"),
+    )
+    .await;
+    manager
+        .request(Request::PauseAgent {
+            agent_id: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    let ResponseBody::History { events, .. } = manager
+        .request(Request::AgentHistory {
+            agent_id: agent.id.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("기록 응답 누락")
+    };
+    assert!(matches!(
+        events.last().unwrap().body,
+        AgentEventBody::Paused
+    ));
+    assert!(
+        manager
+            .request(Request::PauseAgent {
+                agent_id: agent.id.clone()
+            })
+            .await
+            .is_err()
+    );
+    let (first, duplicate) = tokio::join!(
+        manager.request(Request::ResumeAgent {
+            agent_id: agent.id.clone()
+        }),
+        manager.request(Request::ResumeAgent {
+            agent_id: agent.id.clone()
+        }),
+    );
+    assert!(first.is_ok());
+    assert!(duplicate.is_err());
+    assert!(matches!(first.unwrap(), ResponseBody::Session { session_id: id } if id == session_id));
+    let resumed = until(&mut rx, |b| matches!(b, AgentEventBody::Message {role, text} if role == "assistant" && text.trim() == "PAUSE_RESUME_CHECK")).await;
+    assert_eq!(resumed.session_id, session_id);
+    manager
+        .request(Request::StopAgent {
+            agent_id: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        manager
+            .request(Request::ResumeAgent {
+                agent_id: agent.id.clone()
+            })
+            .await
+            .is_err()
+    );
+    shutdown.send(true).unwrap();
+    manager.wait_stopped().await;
+}
+
+/// 실행 전 제어는 거부하고 일시정지에서 중지하면 재개 대기를 해제한다.
+#[tokio::test]
+async fn stop_paused_task_clears_resume_intent() {
+    let (manager, agent, shutdown) = setup("custom-pause-stop", true).await;
+    for request in [
+        Request::PauseAgent {
+            agent_id: agent.id.clone(),
+        },
+        Request::ResumeAgent {
+            agent_id: agent.id.clone(),
+        },
+        Request::StopAgent {
+            agent_id: agent.id.clone(),
+        },
+    ] {
+        assert!(manager.request(request).await.is_err());
+    }
+    let mut rx = manager.events.subscribe();
+    manager
+        .request(Request::SendPrompt {
+            agent_id: agent.id.clone(),
+            prompt: "PAUSED".into(),
+        })
+        .await
+        .unwrap();
+    until(
+        &mut rx,
+        |b| matches!(b, AgentEventBody::Message {role, ..} if role == "assistant"),
+    )
+    .await;
+    manager
+        .request(Request::PauseAgent {
+            agent_id: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    manager
+        .request(Request::StopAgent {
+            agent_id: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        manager
+            .request(Request::ResumeAgent {
+                agent_id: agent.id.clone()
+            })
+            .await
+            .is_err()
+    );
+    let ResponseBody::History { events, .. } = manager
+        .request(Request::AgentHistory {
+            agent_id: agent.id.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("기록 응답 누락")
+    };
+    assert!(
+        matches!(&events.last().unwrap().body, AgentEventBody::State { status } if status == "stopped")
+    );
+    // 중지로 세션 기록을 지우지 않으며 새 지시는 정상적으로 받을 수 있다.
+    manager
+        .request(Request::SendPrompt {
+            agent_id: agent.id,
+            prompt: "NEW_TASK".into(),
+        })
+        .await
+        .unwrap();
+    until(&mut rx, |b| matches!(b, AgentEventBody::Message {role, text} if role == "assistant" && text.trim() == "NEW_TASK")).await;
+    shutdown.send(true).unwrap();
+    manager.wait_stopped().await;
+}

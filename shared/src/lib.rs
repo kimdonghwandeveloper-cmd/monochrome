@@ -68,6 +68,10 @@ pub enum Request {
     SendPrompt { agent_id: String, prompt: String },
     /// 현재 턴 중지
     StopAgent { agent_id: String },
+    /// 현재 턴을 중단하고 재개 가능한 일시정지 기록을 남긴다
+    PauseAgent { agent_id: String },
+    /// 일시정지한 마지막 지시를 같은 세션에서 이어 실행한다
+    ResumeAgent { agent_id: String },
     /// 대기 중인 승인에 응답
     ResolveApproval {
         agent_id: String,

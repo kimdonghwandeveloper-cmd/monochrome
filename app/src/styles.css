@@ -242,3 +242,11 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 Consolas, "
 .usage-note { font-size: 11px; overflow-wrap: anywhere; }
 .agent-add-card { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; min-height: 190px; border: 1px dashed var(--border); border-radius: var(--radius); text-decoration: none; padding: 16px; text-align: center; }
 .agent-add-card:hover { background: var(--bg-elevated); border-color: var(--accent); }
+
+/* 지시 입력과 실행 제어 */
+.status-paused { color: var(--warn); border-color: var(--warn); }
+.execution-controls { border-top: 1px solid var(--border); padding-top: 4px; }
+.execution-controls .actions { gap: 6px; margin: 8px 0; }
+.execution-controls button { font-size: 12px; padding: 6px 10px; }
+.execution-controls form { display: grid; gap: 6px; margin-top: 10px; }
+.execution-note { font-size: 12px; margin: 6px 0; }

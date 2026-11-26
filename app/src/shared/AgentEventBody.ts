@@ -4,4 +4,4 @@ import type { UsageWindow } from "./UsageWindow";
 /**
  * CLI 종류와 무관한 이벤트 본문
  */
-export type AgentEventBody = { "type": "session", external_id: string, } | { "type": "state", status: string, } | { "type": "message", role: string, text: string, } | { "type": "tool", name: string, detail: string, } | { "type": "approval", request_id: string, tool: string, input_json: string, } | { "type": "approval_resolved", request_id: string, allow: boolean, } | { "type": "usage", windows: Array<UsageWindow>, } | { "type": "turn_completed", failed: boolean, usage_json: string, } | { "type": "error", message: string, };
+export type AgentEventBody = { "type": "session", external_id: string, } | { "type": "state", status: string, } | { "type": "paused" } | { "type": "message", role: string, text: string, } | { "type": "tool", name: string, detail: string, } | { "type": "approval", request_id: string, tool: string, input_json: string, } | { "type": "approval_resolved", request_id: string, allow: boolean, } | { "type": "usage", windows: Array<UsageWindow>, } | { "type": "turn_completed", failed: boolean, usage_json: string, } | { "type": "error", message: string, };

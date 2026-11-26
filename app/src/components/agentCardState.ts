@@ -22,6 +22,11 @@ export function applyCardEvent(previous: CardState, event: AgentEvent): CardStat
     : { ...emptyCardState(previous.usage), sessionId: event.session_id };
   const body = event.body;
   switch (body.type) {
+    case "paused":
+      state.status = "paused";
+      state.stage = "일시정지 중 · 재개 대기";
+      state.approvals = {};
+      break;
     case "state":
       state.status = body.status;
       if (["stopped", "failed", "idle"].includes(body.status)) {
@@ -63,6 +68,6 @@ export function highestUsage(windows: UsageWindow[], now: number): UsageWindow |
 
 /** CLI 내부 상태를 카드에 표시할 한국어로 바꾼다. */
 export function statusLabel(status: string): string {
-  const labels: Record<string, string> = { idle: "유휴", starting: "시작 중", running: "실행 중", waiting: "승인 대기", stopped: "중지됨", failed: "오류" };
+  const labels: Record<string, string> = { idle: "유휴", starting: "시작 중", running: "실행 중", waiting: "승인 대기", paused: "일시정지", stopped: "중지됨", failed: "오류" };
   return labels[status] ?? "상태 확인 필요";
 }

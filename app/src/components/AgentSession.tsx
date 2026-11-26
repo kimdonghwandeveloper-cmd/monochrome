@@ -4,6 +4,7 @@ import type { Agent } from "../shared/Agent";
 import type { AgentEvent } from "../shared/AgentEvent";
 import type { AgentEventBody } from "../shared/AgentEventBody";
 import type { UsageWindow } from "../shared/UsageWindow";
+import AgentExecutionControls from "./AgentExecutionControls";
 
 /** 기록 조회와 실시간 수신이 겹치면 동일 이벤트를 한 번만 표시한다 */
 function mergeEvents(a: AgentEvent[], b: AgentEvent[]): AgentEvent[] {
@@ -20,6 +21,7 @@ function describe(body: AgentEventBody): string {
     case "error": return `오류: ${body.message}`;
     case "turn_completed": return `${body.failed ? "턴 실패" : "턴 종료"} · 토큰/결과: ${body.usage_json}`;
     case "state": return `상태: ${body.status}`;
+    case "paused": return "상태: 일시정지 · 재개 대기";
     case "approval": return `승인 대기: ${body.tool}`;
     case "approval_resolved": return `승인 응답: ${body.allow ? "허용" : "거부"}`;
     default: return "";
@@ -31,18 +33,19 @@ export default function AgentSession({ agent }: { agent: Agent }) {
   const connection = useConnectionState();
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [usage, setUsage] = useState<UsageWindow[]>([]);
-  const [prompt, setPrompt] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   /** 저장된 기록을 재조회해 재연결·수신 지연을 복구한다 */
   async function load() {
     try {
       const body = await daemon.request({ method: "agent_history", agent_id: agent.id });
-      if (body.kind === "history") { setEvents((old) => mergeEvents(body.events, old)); setUsage(body.usage); }
+      if (body.kind === "history") { setEvents((old) => mergeEvents(body.events, old)); setUsage(body.usage); setLoaded(true); }
     } catch (e) { setError(String(e)); }
   }
   useEffect(() => {
     if (connection.status !== "connected") return;
+    setLoaded(false);
     const unsubscribe = daemon.subscribeEvents((event) => {
       if (event.kind !== "agent_event" || event.event.agent_id !== agent.id) return;
       const incoming = event.event;
@@ -56,11 +59,11 @@ export default function AgentSession({ agent }: { agent: Agent }) {
   for (const event of events) {
     const b = event.body;
     if (b.type === "approval") { approvals.set(b.request_id, b); status = "waiting"; }
-    if (b.type === "approval_resolved") { approvals.delete(b.request_id); status = "running"; }
+    if (b.type === "approval_resolved") { approvals.delete(b.request_id); status = approvals.size ? "waiting" : "running"; }
     if (b.type === "state") { status = b.status; if (status === "stopped" || status === "failed") approvals.clear(); }
     if (b.type === "turn_completed") { status = b.failed ? "failed" : "idle"; approvals.clear(); }
+    if (b.type === "paused") { status = "paused"; approvals.clear(); }
   }
-  const busy = pending || ["starting", "running", "waiting"].includes(status);
   /** 지시 전송·중지·승인 요청의 오류를 화면에 표시한다 */
   async function act(work: () => Promise<unknown>) {
     setPending(true); setError("");
@@ -77,10 +80,7 @@ export default function AgentSession({ agent }: { agent: Agent }) {
       <strong>승인 필요 · {a.tool}</strong><pre>{a.input_json}</pre>
       <div className="actions"><button disabled={pending} onClick={() => void act(() => daemon.request({ method: "resolve_approval", agent_id: agent.id, request_id: a.request_id, allow: true }))}>허용</button><button disabled={pending} onClick={() => void act(() => daemon.request({ method: "resolve_approval", agent_id: agent.id, request_id: a.request_id, allow: false }))}>거부</button></div>
     </div>)}
-    <form onSubmit={(e) => { e.preventDefault(); void act(async () => { await daemon.request({ method: "send_prompt", agent_id: agent.id, prompt }); setPrompt(""); }); }}>
-      <label>지시<textarea required value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="이전 세션이 있으면 대화를 이어갑니다." /></label>
-      <div className="actions"><button type="submit" disabled={busy || connection.status !== "connected" || !prompt.trim()}>지시 보내기</button><button type="button" disabled={!busy || pending} onClick={() => void act(() => daemon.request({ method: "stop_agent", agent_id: agent.id }))}>현재 턴 중지</button></div>
-    </form>
+    <AgentExecutionControls agent={agent} status={status} ready={connection.status === "connected" && loaded && !pending} />
     {error && <p className="error" role="alert">{error}</p>}
   </section>;
 }

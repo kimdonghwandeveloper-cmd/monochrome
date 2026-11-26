@@ -238,3 +238,79 @@ fn config_and_icon_boundaries() {
     assert!(repository::icon_format(b"<svg></svg>").is_none());
     assert!(repository::icon_format(&vec![0; 2 * 1024 * 1024 + 1]).is_none());
 }
+
+/// 일시정지 기록은 재시작 복구 후에도 남고 기존 승인과 외부 세션 id를 정리·보존한다.
+#[test]
+fn paused_history_survives_recovery_and_resolves_approvals() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    crate::db::migrate(&mut conn).unwrap();
+    let root = crate::test_support::temp_dir("paused-recovery");
+    let config = AgentConfig {
+        kind: AgentKind::Claude,
+        name: "paused".into(),
+        command: vec![],
+        settings: AgentSettings {
+            cwd: root.display().to_string(),
+            ..Default::default()
+        },
+    };
+    let agent = repository::save(&conn, "paused", &config, true).unwrap();
+    let (session, _) = repository::session(&conn, &agent).unwrap();
+    for body in [
+        AgentEventBody::Session {
+            external_id: "external-id".into(),
+        },
+        AgentEventBody::Message {
+            role: "user".into(),
+            text: "original task".into(),
+        },
+        AgentEventBody::Approval {
+            request_id: "approval".into(),
+            tool: "Write".into(),
+            input_json: "{}".into(),
+        },
+        AgentEventBody::Paused,
+    ] {
+        repository::record(
+            &conn,
+            &AgentEvent {
+                agent_id: agent.id.clone(),
+                session_id: session.clone(),
+                at_ms: 100,
+                body,
+            },
+        )
+        .unwrap();
+    }
+    repository::recover(&conn).unwrap();
+    assert_eq!(
+        repository::paused_prompt(&conn, &agent.id)
+            .unwrap()
+            .as_deref(),
+        Some("original task")
+    );
+    assert_eq!(
+        repository::session(&conn, &agent).unwrap(),
+        (session.clone(), Some("external-id".into()))
+    );
+    assert_eq!(
+        conn.query_row("SELECT resolved_at FROM notifications", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        100
+    );
+    repository::record(
+        &conn,
+        &AgentEvent {
+            agent_id: agent.id.clone(),
+            session_id: session,
+            at_ms: 200,
+            body: AgentEventBody::State {
+                status: "running".into(),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(repository::paused_prompt(&conn, &agent.id).unwrap(), None);
+}

@@ -131,6 +131,13 @@ pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<()> {
         AgentEventBody::State { status } => {
             tx.execute("UPDATE sessions SET status=?2,ended_at=CASE WHEN ?2 IN ('stopped','failed') THEN ?3 ELSE NULL END WHERE id=?1",params![event.session_id,status,event.at_ms])?;
         }
+        AgentEventBody::Paused => {
+            // sessions.status는 프로세스 상태다. 재개 의도는 Paused 이벤트로 별도 보존한다.
+            tx.execute(
+                "UPDATE sessions SET status='stopped',ended_at=?2 WHERE id=?1",
+                params![event.session_id, event.at_ms],
+            )?;
+        }
         AgentEventBody::Approval {
             request_id,
             tool,
@@ -166,10 +173,30 @@ pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<()> {
     }
     if matches!(&event.body, AgentEventBody::State {status} if status=="stopped" || status=="failed")
         || matches!(&event.body, AgentEventBody::TurnCompleted { .. })
+        || matches!(&event.body, AgentEventBody::Paused)
     {
         tx.execute("UPDATE notifications SET resolved_at=?2 WHERE session_id=?1 AND kind='approval' AND resolved_at IS NULL",params![event.session_id,event.at_ms])?;
     }
     tx.commit()
+}
+
+/// 마지막 세션이 일시정지 중일 때만 재개할 사용자 지시를 돌려준다.
+pub fn paused_prompt(conn: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+    let (events, _) = history(conn, id)?;
+    let mut paused = false;
+    let mut prompt = None;
+    for event in events {
+        match event.body {
+            AgentEventBody::Paused => paused = true,
+            AgentEventBody::State { .. } | AgentEventBody::TurnCompleted { .. } => paused = false,
+            AgentEventBody::Message { role, text } if role == "user" => {
+                prompt = Some(text);
+                paused = false;
+            }
+            _ => {}
+        }
+    }
+    Ok(if paused { prompt } else { None })
 }
 
 /// 비정상 종료된 실행을 이벤트와 상태 모두에서 중단으로 복구한다
