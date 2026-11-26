@@ -1,0 +1,2 @@
+# ts-rs가 LF로 생성하는 파일. 체크아웃도 LF로 맞춰야 테스트 뒤 git status로 생성 타입이 어긋났는지 확인할 수 있다
+app/src/shared/*.ts text eol=lf
