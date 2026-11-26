@@ -194,3 +194,58 @@ async fn stop_rejects_concurrent_turn_and_allows_delete() {
     };
     assert!(agents.is_empty());
 }
+
+/// 아이콘을 데이터 폴더에 저장·조회·초기화하고 잘못된 형식은 거부한다
+#[tokio::test]
+async fn icon_upload_round_trip() {
+    let (manager, agent, _shutdown) = setup("icon-round-trip", false).await;
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0WQAAAAASUVORK5CYII=";
+    let response = manager
+        .request(Request::SetAgentIcon {
+            agent_id: agent.id.clone(),
+            data_base64: Some(png.into()),
+        })
+        .await
+        .unwrap();
+    let ResponseBody::Agent { agent: with_icon } = response else {
+        panic!("아이콘 응답 누락")
+    };
+    assert!(
+        with_icon
+            .icon
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    assert_eq!(
+        std::fs::read_dir(temp_dir("icon-round-trip").join("icons"))
+            .unwrap()
+            .count(),
+        1
+    );
+    assert!(
+        manager
+            .request(Request::SetAgentIcon {
+                agent_id: agent.id.clone(),
+                data_base64: Some("PHN2Zy8+".into())
+            })
+            .await
+            .is_err()
+    );
+    let ResponseBody::Agent { agent } = manager
+        .request(Request::SetAgentIcon {
+            agent_id: agent.id,
+            data_base64: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("아이콘 초기화 응답 누락")
+    };
+    assert!(agent.icon.is_none());
+    assert_eq!(
+        std::fs::read_dir(temp_dir("icon-round-trip").join("icons"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
