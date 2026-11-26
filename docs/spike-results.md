@@ -128,13 +128,13 @@ stdio로 JSON-RPC를 주고받는다 (`spikes/codex/codex_appserver.py`). 실험
 
 ## 1-4. Tauri 알림 클릭 처리
 
-**결과: Windows에서 알림 버튼(승인/거부)이 `on_action`으로 전달된다.** 본문 클릭과 다른 OS는 아직 확인하지 못했다.
+**결과: Windows에서 알림 본문 클릭(`tap`)과 버튼(승인/거부)이 모두 `on_action`으로 전달된다.** 다른 OS는 아직 확인하지 못했다.
 
 검증 앱: `spikes/tauri-notify` (tauri 2.12.7, tauri-plugin-notification 2.8.1). Rust에서 동작 종류(`approval`: 승인/거부)를 등록하고 `Notification::on_action`으로 받는다.
 
 | OS | 알림 표시 | 본문 클릭 (`tap`) | 버튼 (승인/거부) | 비고 |
 | --- | --- | --- | --- | --- |
-| Windows 11 | 확인 | **미확인** (아직 눌러 보지 않음) | **확인** (승인 2회, 거부 1회를 사용자가 직접 눌렀고 누른 그대로 `approve` 2회, `deny` 1회가 기록됨) | 개발 빌드(`target\debug`)에서 실행 |
+| Windows 11 | 확인 | **확인** (사용자가 본문을 클릭했고 `tap`이 기록됨) | **확인** (승인 2회, 거부 1회를 사용자가 직접 눌렀고 누른 그대로 `approve` 2회, `deny` 1회가 기록됨) | 개발 빌드(`target\debug`)에서 실행 |
 | macOS | 미검증 | 미검증 | 미검증 | 장비 없음 |
 | Linux | 미검증 | 미검증 | 미검증 | 장비 없음 |
 
@@ -236,7 +236,6 @@ stdio로 JSON-RPC를 주고받는다 (`spikes/codex/codex_appserver.py`). 실험
 | --- | --- | --- |
 | 1-3 | Claude statusLine `rate_limits`, `/usage` 출력 | 대화형 세션에서 확인 |
 | 1-3 | Claude 사용량을 실행 없이 조회하는 방법 | 미정 |
-| 1-4 | Windows 알림 본문 클릭(`tap`) | 검증 앱에서 알림 본문을 클릭 |
 | 1-4 | Windows 설치본(번들)에서의 앱 이름·아이콘, 알림 센터 클릭 | 번들 빌드 후 확인 |
 | 1-4 | macOS, Linux 전체 | 해당 OS 장비 필요 |
 | 1-5 | agmsg, Patchcord 실제 설치·실행 | 채택하지 않으므로 생략 |
