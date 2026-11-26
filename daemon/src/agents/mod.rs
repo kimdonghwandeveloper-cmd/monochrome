@@ -169,9 +169,12 @@ impl Manager {
             return Err("데몬이 종료 중입니다".into());
         }
         match request {
-            Request::DetectAgents => Ok(ResponseBody::Detection {
-                results: detection::detect().await,
-            }),
+            Request::DetectAgents => {
+                let results = detection::detect().await;
+                let records = results.clone();
+                access(&self.db, move |c| repository::detections(c, &records)).await?;
+                Ok(ResponseBody::Detection { results })
+            }
             Request::ListIntegrations => Ok(ResponseBody::Integrations {
                 agents: access(&self.db, repository::list).await?,
             }),

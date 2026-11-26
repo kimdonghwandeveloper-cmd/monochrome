@@ -7,7 +7,9 @@ import type { UsageWindow } from "../shared/UsageWindow";
 
 /** 기록 조회와 실시간 수신이 겹치면 동일 이벤트를 한 번만 표시한다 */
 function mergeEvents(a: AgentEvent[], b: AgentEvent[]): AgentEvent[] {
-  return Array.from(new Map([...a, ...b].map((e) => [JSON.stringify(e), e])).values()).sort((x, y) => x.at_ms - y.at_ms);
+  const events = Array.from(new Map([...a, ...b].map((e) => [JSON.stringify(e), e])).values()).sort((x, y) => x.at_ms - y.at_ms);
+  const latest = events.at(-1)?.session_id;
+  return events.filter((e) => e.session_id === latest);
 }
 
 /** 공통 이벤트를 사용자가 읽을 수 있는 텍스트로 바꾼다 */

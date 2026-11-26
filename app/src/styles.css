@@ -215,3 +215,6 @@ a { color: var(--accent); }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 Consolas, "Malgun Gothic", monospace; }
 .session-log pre { border-bottom: 1px solid var(--border); padding-bottom: 8px; }
 .approval { border: 1px solid var(--warn); padding: 12px; border-radius: var(--radius); margin: 12px 0; }
+
+.check { display: flex; align-items: center; gap: 8px; }
+.check input { flex: 0 0 auto; margin: 0; }

@@ -146,6 +146,29 @@ async fn websocket_requires_token() {
     }
 }
 
+/// HTTP 승인 훅도 토큰이 없으면 거부하고, 등록되지 않은 세션은 받아들이지 않는다
+#[tokio::test]
+async fn permission_hook_requires_token_and_active_session() {
+    let (port, token, _shutdown) = start_server("hook-token").await;
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{port}/hooks/claude/missing");
+    let response = client
+        .post(&url)
+        .json(&serde_json::json!({"hook_event_name":"PermissionRequest"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+    let response = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(&serde_json::json!({"hook_event_name":"PermissionRequest"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+}
+
 /// 종료 신호를 보내면 열린 연결이 닫히는지 확인한다
 #[tokio::test]
 async fn shutdown_closes_connections() {

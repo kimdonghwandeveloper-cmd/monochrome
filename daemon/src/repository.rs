@@ -172,6 +172,40 @@ pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+/// 비정상 종료된 실행을 이벤트와 상태 모두에서 중단으로 복구한다
+pub fn recover(conn: &Connection) -> rusqlite::Result<()> {
+    let rows = conn
+        .prepare(
+            "SELECT id,agent_id FROM sessions WHERE status IN ('starting','running','waiting')",
+        )?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (session_id, agent_id) in rows {
+        record(
+            conn,
+            &AgentEvent {
+                agent_id,
+                session_id,
+                at_ms: crate::now_ms(),
+                body: AgentEventBody::State {
+                    status: "stopped".into(),
+                },
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// 자동 감지한 CLI 버전과 경로를 호환성 확인용 설정 기록으로 보존한다
+pub fn detections(conn: &Connection, results: &[Detection]) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    for d in results {
+        tx.execute("INSERT INTO settings(key,value_json,updated_at) VALUES(?1,?2,?3) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at",
+        params![format!("cli_detection/{}",d.kind.as_str()),serde_json::to_string(d).map_err(json_error)?,crate::now_ms()])?;
+    }
+    tx.commit()
+}
+
 /// 마지막 세션 이벤트와 한도 창별 최신 사용량을 읽는다
 pub fn history(
     conn: &Connection,

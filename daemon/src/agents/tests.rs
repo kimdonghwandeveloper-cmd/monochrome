@@ -198,6 +198,15 @@ fn persistence_resume_usage_and_approval() {
     let (events, usage) = repository::history(&conn, "agent").unwrap();
     assert_eq!(events.len(), 4);
     assert_eq!(usage[0].used_percent, 15.);
+    conn.execute(
+        "UPDATE sessions SET status='running' WHERE id=?1",
+        [&session],
+    )
+    .unwrap();
+    repository::recover(&conn).unwrap();
+    assert!(
+        matches!(&repository::history(&conn,"agent").unwrap().0.last().unwrap().body,AgentEventBody::State{status} if status=="stopped")
+    );
     agent.config.settings.cwd.push_str("/other");
     assert_ne!(repository::session(&conn, &agent).unwrap().0, session);
     conn.execute("DELETE FROM agents WHERE id='agent'", [])

@@ -39,12 +39,12 @@ export default function AgentForm({ initial, models = [], onSave }: { initial: A
     }}><option value="manual">도구 실행 시 승인 요청</option><option value="read_only">읽기 전용</option></select></label>}
     {config.kind === "claude" && <>
       <label>사용 도구 (쉼표로 구분)<input value={config.settings.tools.join(", ")} onChange={(e) => setting("tools", e.target.value.split(",").map((s) => s.trim()).filter(Boolean))} /></label>
-      <label><input type="checkbox" checked={config.settings.claude_hook} onChange={(e) => setting("claude_hook", e.target.checked)} /> PermissionRequest HTTP 훅 대안 사용 (승인 대기 120초)</label>
+      <label className="check"><input type="checkbox" checked={config.settings.claude_hook} onChange={(e) => setting("claude_hook", e.target.checked)} /> PermissionRequest HTTP 훅 대안 사용 (승인 대기 120초)</label>
     </>}
     {config.kind === "codex" && <>
       <label>샌드박스<select value={config.settings.sandbox} disabled={config.settings.permission === "read_only"} onChange={(e) => setting("sandbox", e.target.value as "read-only" | "workspace-write")}><option value="read-only">read-only</option><option value="workspace-write">workspace-write</option></select></label>
       <p className="muted">승인해도 샌드박스가 쓰기를 막으면 실패합니다. 사용자의 기존 Codex 훅은 함께 실행될 수 있습니다.</p>
-      <label><input type="checkbox" checked={config.settings.codex_exec} onChange={(e) => setting("codex_exec", e.target.checked)} /> exec 대안 사용 (승인·한도 조회 없음)</label>
+      <label className="check"><input type="checkbox" checked={config.settings.codex_exec} onChange={(e) => setting("codex_exec", e.target.checked)} /> exec 대안 사용 (승인·한도 조회 없음)</label>
     </>}
     {config.kind !== "custom" && <label>모델 {config.kind !== "ollama" && "(비우면 CLI 기본값)"}
       <input required={config.kind === "ollama"} list="ollama-models" value={config.settings.model} onChange={(e) => setting("model", e.target.value)} />

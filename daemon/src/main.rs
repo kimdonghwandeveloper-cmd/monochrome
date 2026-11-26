@@ -108,12 +108,7 @@ async fn run(args: Args) -> io::Result<()> {
     // 자식 프로세스 환경은 실행 시 직접 구성한다.
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     // 이전 데몬이 비정상 종료됐을 때 남은 실행 상태를 정리한다.
-    conn.execute("UPDATE sessions SET status='stopped',ended_at=?1 WHERE status IN ('starting','running','waiting')", [now_ms()]).map_err(io::Error::other)?;
-    conn.execute(
-        "UPDATE notifications SET resolved_at=?1 WHERE kind='approval' AND resolved_at IS NULL",
-        [now_ms()],
-    )
-    .map_err(io::Error::other)?;
+    monochrome_daemon::repository::recover(&conn).map_err(io::Error::other)?;
     let db = Arc::new(Mutex::new(conn));
     let agents = Arc::new(monochrome_daemon::agents::Manager::new(
         db.clone(),
