@@ -58,6 +58,15 @@ fn scoped_permissions_use_native_session_decisions() {
                 .unwrap()["result"]["decision"],
             "decline"
         );
+        codex
+            .receive(
+                &json!({"id":7,"method":tool,"params":{"availableDecisions":["accept","cancel"]}}),
+            )
+            .unwrap();
+        assert_eq!(
+            codex.approval_scoped("7", ApprovalDecision::Deny).unwrap()["result"]["decision"],
+            "cancel"
+        );
     }
 }
 

@@ -373,6 +373,13 @@ impl AgentAdapter for Codex {
             .pending
             .get(id)
             .ok_or("이미 처리되었거나 없는 승인 요청입니다")?;
+        let cancel = decision == ApprovalDecision::Deny
+            && request["params"]["availableDecisions"]
+                .as_array()
+                .is_some_and(|choices| {
+                    !choices.iter().any(|item| item == "decline")
+                        && choices.iter().any(|item| item == "cancel")
+                });
         if decision == ApprovalDecision::AllowSession
             && request["params"]
                 .get("availableDecisions")
@@ -387,6 +394,9 @@ impl AgentAdapter for Codex {
         let mut value = self.approval(id, decision.allowed())?;
         if decision == ApprovalDecision::AllowSession {
             value["result"]["decision"] = json!("acceptForSession");
+        }
+        if cancel {
+            value["result"]["decision"] = json!("cancel");
         }
         Ok(value)
     }
