@@ -31,13 +31,13 @@
 C 드라이브는 여유 공간이 적으므로, 빌드·테스트 산출물은 모두 D 드라이브에 둔다.
 
 - 워크트리 위치 (D 드라이브):
-  - develop 워크트리: `D:\Orchestiron\develop`
-  - test 워크트리: `D:\Orchestiron\test`
+  - develop 워크트리: `D:\Monochrome\develop`
+  - test 워크트리: `D:\Monochrome\test`
   - 각 워크트리의 `target/`은 워크트리 안에 생기므로 자동으로 D 드라이브를 사용한다.
 - 메인 리포지토리(`C:\Users\kimdo\RustroverProjects\Orchestiron`)에서는 원칙적으로 빌드하지 않는다.  
   불가피하게 빌드할 때는 `CARGO_TARGET_DIR`을 D 드라이브로 지정한다.
-  - PowerShell: `$env:CARGO_TARGET_DIR = 'D:\Orchestiron\target-main'; cargo.exe build`
-- 임시 파일, 로그, 스파이크(Phase 1) 프로토타입 등 크기가 커질 수 있는 결과물도 `D:\Orchestiron\` 아래에 만든다.
+  - PowerShell: `$env:CARGO_TARGET_DIR = 'D:\Monochrome\target-main'; cargo.exe build`
+- 임시 파일, 로그, 스파이크(Phase 1) 프로토타입 등 크기가 커질 수 있는 결과물도 `D:\Monochrome\` 아래에 만든다.
 - 이후 프론트엔드(Tauri + React)의 `node_modules/`, Tauri 번들 결과물도 D 드라이브 워크트리 안에서만 생성한다.
 - C 드라이브에 큰 파일을 만들어야 하는 작업이 생기면 진행 전에 사용자에게 먼저 확인한다.
 - Rust 툴체인과 의존성 캐시는 D 드라이브에 있다 (사용자 환경변수로 설정됨).

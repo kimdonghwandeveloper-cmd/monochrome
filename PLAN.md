@@ -1,4 +1,4 @@
-# Orchestrion — 개발 계획 ([PLAN.md](http://PLAN.md))
+# Monochrome — 개발 계획 (PLAN.md)
 
 > 작성일: 2026-11-25 대상: 개인용 에이전트 오케스트레이션 데스크톱 앱 (Claude Code, Codex, Gemini CLI, Ollama 등)
 
