@@ -218,3 +218,27 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 Consolas, "
 
 .check { display: flex; align-items: center; gap: 8px; }
 .check input { flex: 0 0 auto; margin: 0; }
+
+/* 작업 현황의 실시간 에이전트 카드 */
+.dashboard-summary { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.agent-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); align-items: stretch; }
+.agent-card { min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.agent-card-header { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 10px; }
+.agent-card .agent-heading { min-width: 0; flex: 1; }
+.agent-identity { min-width: 0; }
+.agent-identity h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-identity p { font-size: 12px; }
+.agent-status { font-size: 11px; }
+.status-running, .status-starting { color: var(--ok); border-color: var(--ok); }
+.status-waiting { color: var(--warn); border-color: var(--warn); }
+.status-failed { color: var(--danger); border-color: var(--danger); }
+.agent-work { min-height: 66px; margin: 0; }
+.agent-task, .agent-stage { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; margin: 0; }
+.agent-task { font-weight: 600; margin-bottom: 6px; }
+.agent-stage { font-size: 12px; }
+.agent-limit { margin-top: auto; border-top: 1px solid var(--border); padding-top: 12px; }
+.agent-limit-label { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; overflow-wrap: anywhere; }
+.agent-limit meter { width: 100%; height: 12px; }
+.usage-note { font-size: 11px; overflow-wrap: anywhere; }
+.agent-add-card { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; min-height: 190px; border: 1px dashed var(--border); border-radius: var(--radius); text-decoration: none; padding: 16px; text-align: center; }
+.agent-add-card:hover { background: var(--bg-elevated); border-color: var(--accent); }
