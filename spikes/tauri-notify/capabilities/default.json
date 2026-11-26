@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "알림 스파이크 창에 필요한 권한",
+  "windows": ["main"],
+  "permissions": ["core:default", "notification:default"]
+}

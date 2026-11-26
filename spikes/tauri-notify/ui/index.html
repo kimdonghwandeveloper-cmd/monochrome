@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Monochrome 알림 스파이크</title>
+<style>
+  body { font-family: "Segoe UI", sans-serif; background: #111; color: #eee; margin: 16px; }
+  button { padding: 8px 14px; font-size: 14px; }
+  #log { margin-top: 12px; padding: 10px; background: #1c1c1c; border: 1px solid #333; min-height: 200px; white-space: pre-wrap; font-family: Consolas, monospace; font-size: 13px; }
+</style>
+</head>
+<body>
+<h3>알림 클릭 처리 확인 (Phase 1-4)</h3>
+<p>알림 본문 또는 승인/거부 버튼을 누르면 아래에 받은 동작이 표시됩니다.</p>
+<button id="again">알림 다시 보내기</button>
+<div id="log"></div>
+<script>
+  const log = document.getElementById('log');
+  // 받은 내용을 시각과 함께 화면에 한 줄 추가한다
+  function addLine(text) {
+    log.textContent += new Date().toLocaleTimeString() + '  ' + text + '\n';
+  }
+  // Rust의 on_action 처리기가 보낸 이벤트를 받는다
+  window.__TAURI__.event.listen('notify-action', (e) => addLine('받은 동작: ' + e.payload));
+  // 버튼을 누르면 알림을 다시 보낸다
+  document.getElementById('again').addEventListener('click', () => {
+    window.__TAURI__.core.invoke('notify_again').then(() => addLine('알림 보냄')).catch((err) => addLine('오류: ' + err));
+  });
+  addLine('시작됨 (알림 1건 자동 발송)');
+</script>
+</body>
+</html>
