@@ -58,7 +58,7 @@
 - **1-3. 사용량 읽기**
   - Claude Code: statusLine의 `rate_limits` 값, 또는 `/usage` 출력에서 5시간·주간 사용률과 초기화 시각을 읽는다.
   - Codex: `/status` 결과나 내부 사용량 API에서 `used_percent`와 `reset_at`을 읽는다. 공식 공개 API가 아니므로 바뀔 수 있다는 점을 기록해 둔다.
-- **1-4. Tauri 알림 클릭 처리 검증 (Windows / macOS / Linux 각각)**
+- **1-4. Tauri 알림 클릭 처리 검증 (Windows)**
   - tauri-plugin-notification 2.6.0 이상에서 알림을 클릭하면 `onAction`(Rust는 `Notification::on_action`)이 호출되는지 확인한다.
   - 알림 안의 버튼(승인/거부)이 데스크톱에서 동작하는지 확인한다.
   - 결과를 OS별로 표에 기록한다. 안 되는 OS가 있으면 7-4를 진행한다.
