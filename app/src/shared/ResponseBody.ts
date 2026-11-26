@@ -12,8 +12,4 @@ import type { UsageWindow } from "./UsageWindow";
 /**
  * 요청별 응답 내용
  */
-export type ResponseBody = { "kind": "pong" } | { "kind": "daemon_info" } & DaemonInfo | { "kind": "agents", 
-/**
- * 등록된 에이전트
- */
-agents: Array<AgentSummary>, } | { "kind": "detection", results: Array<Detection>, } | { "kind": "integrations", agents: Array<Agent>, } | { "kind": "agent", agent: Agent, } | { "kind": "session", session_id: string, } | { "kind": "history", events: Array<AgentEvent>, usage: Array<UsageWindow>, } | { "kind": "activity", entries: Array<ActivityEntry>, } | { "kind": "tasks", tasks: Array<Task>, } | { "kind": "task", task: Task, } | { "kind": "approvals", approvals: Array<PendingApproval>, } | { "kind": "ok" };
+export type ResponseBody = { "kind": "pong" } | { "kind": "daemon_info" } & DaemonInfo | { "kind": "agents", agents: Array<AgentSummary>, } | { "kind": "detection", results: Array<Detection>, } | { "kind": "integrations", agents: Array<Agent>, } | { "kind": "agent", agent: Agent, } | { "kind": "session", session_id: string, } | { "kind": "history", events: Array<AgentEvent>, usage: Array<UsageWindow>, } | { "kind": "activity", entries: Array<ActivityEntry>, } | { "kind": "tasks", tasks: Array<Task>, } | { "kind": "task", task: Task, } | { "kind": "approvals", approvals: Array<PendingApproval>, } | { "kind": "ok" };

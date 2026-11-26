@@ -156,11 +156,8 @@ pub enum ResponseBody {
     Pong,
     /// `daemon_info`의 응답
     DaemonInfo(DaemonInfo),
-    /// `list_agents`의 응답
-    Agents {
-        /// 등록된 에이전트
-        agents: Vec<AgentSummary>,
-    },
+    /// `list_agents`의 응답: 등록된 에이전트
+    Agents { agents: Vec<AgentSummary> },
     /// 설치 확인 결과
     Detection { results: Vec<Detection> },
     /// 등록된 연결과 설정

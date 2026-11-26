@@ -61,7 +61,7 @@ fn scoped_permissions_use_native_session_decisions() {
     }
 }
 
-/// 실제 HTTP 훅 대기와 대기열의 응답을 연결하고 중복 응답·읽기 전용 확장을 막는다.
+/// 실제 HTTP 훅 대기와 대기열의 응답을 연결하고 중복 응답을 막는다.
 #[tokio::test]
 async fn queued_hook_decisions_and_stale_requests() {
     let root = crate::test_support::temp_dir("queued-hook-decisions");
@@ -79,7 +79,7 @@ async fn queued_hook_decisions_and_stale_requests() {
                 ..Default::default()
             },
         },
-        false,
+        true,
     )
     .unwrap();
     let (session, _) = repository::session(&conn, &agent).unwrap();

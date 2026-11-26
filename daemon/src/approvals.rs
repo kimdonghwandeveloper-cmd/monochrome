@@ -85,8 +85,8 @@ mod tests {
             settings: AgentSettings::default(),
             command: vec![],
         };
-        let a = repository::save(&conn, "a", &config, false).unwrap();
-        let b = repository::save(&conn, "b", &config, false).unwrap();
+        let a = repository::save(&conn, "a", &config, true).unwrap();
+        let b = repository::save(&conn, "b", &config, true).unwrap();
         let sa = repository::session(&conn, &a).unwrap().0;
         let sb = repository::session(&conn, &b).unwrap().0;
         (conn, a, sa, b, sb)
