@@ -322,7 +322,7 @@ Hermes는 위험한 명령만 승인을 묻는다. 위 실행에서 `bash -c` �
 
 ### 부수 효과
 
-- 검증 중 Hermes 세션 3개가 사용자의 Hermes 세션 기록(`~/.hermes`)에 남았다.
+- 검증 중 Hermes 세션 2개(`session/new` 확인 1개, 지시 1개)가 사용자의 Hermes 세션 기록(`~/.hermes`)에 남았다.
 - 검증 폴더 `D:\Monochrome\spike-scratch\hermes\`에 `approval_test.txt`가 만들어졌다 (저장소 밖).
 - 검증 전부터 실행 중이던 Hermes 게이트웨이(`gateway run`)는 건드리지 않았다.
 
