@@ -128,13 +128,13 @@ stdio로 JSON-RPC를 주고받는다 (`spikes/codex/codex_appserver.py`). 실험
 
 ## 1-4. Tauri 알림 클릭 처리
 
-**결과: Windows에서 알림 버튼 동작이 `on_action`으로 기록됐다.** 나머지는 아래 표와 같다.
+**결과: Windows에서 알림 버튼(승인/거부)이 `on_action`으로 전달된다.** 본문 클릭과 다른 OS는 아직 확인하지 못했다.
 
 검증 앱: `spikes/tauri-notify` (tauri 2.12.7, tauri-plugin-notification 2.8.1). Rust에서 동작 종류(`approval`: 승인/거부)를 등록하고 `Notification::on_action`으로 받는다.
 
 | OS | 알림 표시 | 본문 클릭 (`tap`) | 버튼 (승인/거부) | 비고 |
 | --- | --- | --- | --- | --- |
-| Windows 11 | 확인 | **미확인** | **수신됨** (`approve` 2회, `deny` 1회 기록) | 개발 빌드(`target\debug`)에서 실행. 버튼은 사용자가 직접 누른 것으로 보이며 확인이 필요하다 |
+| Windows 11 | 확인 | **미확인** (아직 눌러 보지 않음) | **확인** (승인 2회, 거부 1회를 사용자가 직접 눌렀고 누른 그대로 `approve` 2회, `deny` 1회가 기록됨) | 개발 빌드(`target\debug`)에서 실행 |
 | macOS | 미검증 | 미검증 | 미검증 | 장비 없음 |
 | Linux | 미검증 | 미검증 | 미검증 | 장비 없음 |
 
