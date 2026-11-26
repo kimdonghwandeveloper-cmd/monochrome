@@ -11,9 +11,10 @@
 | 1-1 Claude Code 실행·출력 | 동작 확인 | `claude -p` + stream-json을 데몬에서 실행 |
 | 1-2 Codex 실행·출력 | 동작 확인 (승인은 `exec`에서 불가) | 기본은 `codex app-server`, 단순 실행은 `codex exec --json` |
 | 1-3 사용량 읽기 | 둘 다 읽힘 | Claude는 스트림의 `rate_limit_event`, Codex는 `account/rateLimits/read` |
-| 1-4 Tauri 알림 클릭 | Windows에서 버튼 동작 확인, 일부 미검증 | 플러그인 그대로 사용, 7-4는 보류 (아래 미검증 항목 참고) |
+| 1-4 Tauri 알림 클릭 | Windows에서 본문 클릭·버튼 모두 확인 | 플러그인 그대로 사용, 7-4는 보류 |
 | 1-5 메시지 방식 | 직접 만든 MCP 서버로 왕복 성공 | 후보 3 (직접 만든 MCP 서버) 채택 |
-| 1-6 훅 수신 | 둘 다 로컬 HTTP로 도착 | Claude는 `type: "http"` 훅, Codex는 `Stop` 훅만 사용 (`notify`는 쓰지 않음) |
+| 1-6 훅 수신 | 둘 다 로컬 HTTP로 도착 | Claude는 `type: "http"` 훅 사용. Codex는 훅을 쓰지 않고 `app-server` 이벤트로 대신함 |
+| 추가: 토큰 비용·설정 충돌 | 도구 제한으로 입력 토큰 약 79% 감소 | Claude는 사용자 설정을 읽지 않고 기본 도구 6개로 실행. 도구는 고급 설정에서 추가 |
 
 막힌 항목은 없다. 다만 확인하지 못한 부분이 있어 맨 아래 "미검증 항목"에 모았다.
 
@@ -55,7 +56,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
 
 - stdin을 닫거나 연결해 두지 않으면 3초간 입력을 기다린 뒤 경고를 낸다. `Stdio::null()`로 닫는다.
 - 사용자의 전역 설정(`~/.claude`)이 그대로 적용된다. 이 PC에서는 `echo` 명령이 승인 없이 실행됐다. 앱이 권한을 직접 관리하려면 `--setting-sources`로 읽을 설정 범위를 정해야 한다.
-- 전역 플러그인·MCP 때문에 짧은 실행 한 번에도 캐시 생성 토큰이 약 4만 4천 개 들었다. 검증 약 10회로 5시간 사용률이 1%에서 5%로 올랐다. 데몬이 실행할 때는 `--strict-mcp-config` 등으로 불필요한 로딩을 줄일 필요가 있다.
+- 짧은 실행 한 번에도 입력 토큰이 약 4만 2천~4만 4천 개 들었다. 검증 약 10회로 5시간 사용률이 1%에서 5%로 올랐다. 원인과 해결은 아래 "추가 검증: 토큰 비용과 설정 충돌"에 정리했다.
 - `--permission-prompt-tool stdio`는 도움말에 값 설명이 없는 방식이다. 버전이 바뀌면 깨질 수 있으므로, 대안으로 `PreToolUse`/`PermissionRequest` 훅(1-6)을 함께 준비한다.
 
 ## 1-2. Codex CLI 실행과 출력 읽기
@@ -214,10 +215,67 @@ stdio로 JSON-RPC를 주고받는다 (`spikes/codex/codex_appserver.py`). 실험
 | `notify` | 확인 | `type: "agent-turn-complete"`, `thread-id`, `turn-id`, `last-assistant-message` |
 
 - **중복 발동을 실제로 관찰했다.** 같은 턴에 `Stop` 훅(먼저)과 `notify`(0.2초 뒤)가 모두 왔다.
-- **결정: `Stop` 훅만 쓴다.** `notify`는 값이 하나뿐인 설정인데, 이 PC에서는 이미 Codex 데스크톱 앱이 쓰고 있다. 앱이 덮어쓰면 기존 기능이 깨진다.
-- 사용자의 `~/.codex/hooks.json`도 이미 다른 도구(Orca)가 쓰고 있다. 사용자 설정 파일을 고치지 않고, 실행할 때 `-c hooks.Stop=[...]`로 넘기는 방식이 동작했다.
+- `notify`는 값이 하나뿐인 설정인데, 이 PC에서는 이미 Codex 데스크톱 앱이 쓰고 있다. 앱이 덮어쓰면 기존 기능이 깨진다.
+- 사용자의 `~/.codex/hooks.json`도 이미 다른 도구(Orca)가 쓰고 있다. 사용자 설정 파일을 고치지 않고, 실행할 때 `-c hooks.Stop=[...]`로 넘기는 방식은 동작했다.
 - 스크래치 폴더의 프로젝트 `.codex/hooks.json`은 실행되지 않았다 (신뢰되지 않은 프로젝트로 보인다).
-- 이번 검증은 `--dangerously-bypass-hook-trust`를 붙여 실행했다. 이 옵션 없이 `-c`로 넘긴 훅이 실행되는지는 확인하지 않았다.
+
+**훅 신뢰 문제 (추가 검증):**
+
+- Codex는 훅마다 "출처:이벤트:순번"을 키로 내용의 해시(`trusted_hash`)를 `~/.codex/config.toml`의 `hooks.state`에 저장하고, 승인된 훅만 실행한다.
+- 위의 수신 결과는 `--dangerously-bypass-hook-trust`를 붙여 실행한 것이다. **이 옵션을 빼면 `-c`로 넘긴 훅은 오류 없이 실행되지 않았다** (응답은 정상, 훅 수신 0건).
+- 이 옵션은 해당 실행에서 켜진 모든 훅의 신뢰 확인을 끈다. 다른 도구나 플러그인의 훅이 바뀌어도 검사 없이 실행되므로 늘 붙여 쓰기에는 위험하다.
+
+**결정: Codex에서는 훅을 쓰지 않는다.** 훅으로 받으려던 이벤트는 `app-server`(1-2)에서 모두 받을 수 있다.
+
+| 훅으로 받으려던 것 | `app-server`에서 받는 방법 | 검증 |
+| --- | --- | --- |
+| 작업 완료 (`Stop`) | `turn/completed` 알림 | 확인 |
+| 도구 실행 (`PreToolUse`) | `item/started` 알림 | 확인 |
+| 승인 요청 (`PermissionRequest`) | `item/commandExecution/requestApproval` 요청 | 확인 (승인·거부) |
+
+훅이 꼭 필요해지면, 데몬의 훅 명령을 고정된 경로 하나로 정하고 사용자가 Codex에서 한 번 승인하는 방식을 먼저 검토한다 (미검증). `--dangerously-bypass-hook-trust`는 쓰지 않는다.
+
+## 추가 검증: 토큰 비용과 설정 충돌
+
+### 토큰 비용
+
+같은 짧은 프롬프트("PONG")를 옵션만 바꿔 실행해 입력 토큰을 쟀다 (모델 haiku).
+
+| 실행 방식 | 입력 토큰 합계 | 비용 (USD) |
+| --- | --- | --- |
+| A. 기본 실행 | 41,665 | 0.0039 |
+| B. A + MCP 끔 (`--strict-mcp-config`) | 41,924 | 0.0030 |
+| C. B + 사용자 설정·스킬 끔 (`--setting-sources project --disable-slash-commands`) | 44,191 | 0.0090 |
+| **D. C + 도구 6개로 제한** (`--tools "Bash,Read,Edit,Write,Glob,Grep"`) | **8,817** | **0.0008** |
+
+- 토큰의 대부분은 플러그인·MCP가 아니라 Claude Code에 내장된 도구 설명이다 (이 PC 기본 약 30개). 도구를 제한하면 약 79% 줄어든다.
+- C는 이 설정으로 처음 실행해 캐시를 새로 만드느라 비용이 더 나왔다.
+- `--bare`(최소 모드)는 구독(OAuth) 로그인을 읽지 않고 API 키만 써서 이 프로젝트에는 쓸 수 없다.
+- 한계: 아주 짧은 프롬프트로 잰 값이다. 실제 작업에서는 대화가 길어질수록 늘어난다. 캐시에서 읽은 토큰이 구독 한도에 어떻게 계산되는지는 확인하지 못했다.
+
+### 설정 충돌
+
+| 설정 | 현재 쓰는 도구 | 앱이 파일을 고치면 |
+| --- | --- | --- |
+| Codex `notify` (값 하나) | Codex 데스크톱 앱 | 데스크톱 앱 기능이 깨진다 |
+| Codex `hooks.json` | Orca | Orca가 깨질 수 있다 |
+| Claude 전역 설정·플러그인·MCP | 사용자 | 평소 쓰는 환경이 바뀐다 |
+
+반대로 앱이 실행한 에이전트에도 사용자 설정이 적용된다. 사용자 허용 목록 때문에 일부 승인 요청이 앱까지 오지 않고(1-1의 `echo`), Orca 훅이 앱이 실행한 Codex 세션에서도 돈다.
+
+### 결정
+
+1. **앱은 사용자 설정 파일을 고치지 않는다.** 필요한 설정은 모두 실행 인자로 넘긴다 (Claude `--settings`·`--mcp-config`, Codex `-c`).
+2. **Claude는 사용자 설정을 읽지 않고 실행한다.**
+
+   ```
+   --setting-sources project --strict-mcp-config --mcp-config <앱 전용 파일> --tools "<사용 도구>"
+   ```
+
+   - 사용자 허용 목록이 빠지므로 승인 요청이 모두 앱으로 온다.
+   - 기본 도구는 `Bash, Read, Edit, Write, Glob, Grep` 6개다. 웹 검색·하위 에이전트 등이 필요하면 **에이전트별 고급 설정에서 도구를 추가**한다.
+3. **Codex는 사용자 설정을 그대로 두고 함께 쓴다.** 앱이 실행한 Codex 세션에서 Orca 훅이 함께 도는 것은 받아들인다 (사용자 결정: Orca를 계속 쓰고 있음).
+4. 앱 전용 설정 폴더(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`)로 완전히 분리하는 방식은 지금은 쓰지 않는다. 필요해지면 그때 검증한다.
 
 ---
 
@@ -229,6 +287,8 @@ stdio로 JSON-RPC를 주고받는다 (`spikes/codex/codex_appserver.py`). 실험
 4. **Claude 사용량은 실행이 있어야 갱신된다.** 6-1의 "1분마다 갱신"은 Claude에 대해 그대로는 불가능하다.
 5. **기존 사용자 설정과 충돌하지 않게 한다.** 훅·MCP·알림 설정은 사용자 파일을 고치지 않고 실행 인자로 넘긴다.
 6. **알림 센터로 넘어간 알림은 클릭이 오지 않는다.** 앱 안 알림 센터(7-5)가 승인·거부의 기본 경로다.
+7. **Claude 어댑터(3-3)는 사용자 설정을 읽지 않고, 기본 도구 6개로 실행한다.** 도구는 에이전트별 고급 설정에서 추가한다.
+8. **Codex에서는 훅을 쓰지 않는다.** 완료·도구 실행·승인 이벤트는 `app-server`에서 받는다.
 
 ## 미검증 항목
 
@@ -239,6 +299,8 @@ stdio로 JSON-RPC를 주고받는다 (`spikes/codex/codex_appserver.py`). 실험
 | 1-4 | Windows 설치본(번들)에서의 앱 이름·아이콘, 알림 센터 클릭 | 번들 빌드 후 확인 |
 | 1-4 | macOS, Linux 전체 | 해당 OS 장비 필요 |
 | 1-5 | agmsg, Patchcord 실제 설치·실행 | 채택하지 않으므로 생략 |
-| 1-6 | Claude `Notification`·`PermissionRequest` 훅, Codex `PermissionRequest` 훅 | 승인 요청이 생기는 대화형 실행에서 확인 |
-| 1-6 | `--dangerously-bypass-hook-trust` 없이 `-c` 훅이 실행되는지 | 옵션을 빼고 재실행 |
+| 1-6 | Claude `Notification`·`PermissionRequest` 훅 | 승인 요청이 생기는 대화형 실행에서 확인 |
+| 1-6 | Codex 훅을 사용자가 한 번 승인하는 방식 | Codex 훅이 필요해질 때만 확인 |
+| 추가 | 도구를 제한했을 때 실제 작업에서의 토큰 사용량 | Phase 3 Claude 어댑터에서 측정 |
+| 추가 | 캐시에서 읽은 토큰이 구독 한도에 계산되는 방식 | 미정 |
 | 공통 | Gemini CLI | 미설치. Phase 3-5 전에 설치 후 확인 |
