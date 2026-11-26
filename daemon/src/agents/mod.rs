@@ -189,13 +189,12 @@ impl Manager {
                             return Err(detected.detail);
                         }
                     }
-                    AgentKind::Ollama => {
+                    AgentKind::Ollama
                         if !detection::ollama_models()
                             .await?
-                            .contains(&config.settings.model)
-                        {
-                            return Err("설치된 Ollama 모델을 선택하세요. OLLAMA_MODELS를 먼저 D 드라이브로 설정하세요".into());
-                        }
+                            .contains(&config.settings.model) =>
+                    {
+                        return Err("설치된 Ollama 모델을 선택하세요. OLLAMA_MODELS를 먼저 D 드라이브로 설정하세요".into());
                     }
                     _ => {}
                 }
@@ -804,8 +803,8 @@ async fn process(
                 None=>break,
             },
             _=tick.tick()=>{
-                if let (Some(a),Some(input))=(adapter.as_mut(),stdin.as_mut()){
-                    if let Some(value)=a.usage(){write_json(input,vec![value]).await?;}
+                if let (Some(a),Some(input))=(adapter.as_mut(),stdin.as_mut())
+                    && let Some(value)=a.usage(){write_json(input,vec![value]).await?;
                 }
             }
             _=shutdown.changed()=>{ctx.emit(AgentEventBody::State{status:"stopped".into()}).await?;break;}

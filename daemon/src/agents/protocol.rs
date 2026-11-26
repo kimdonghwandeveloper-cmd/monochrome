@@ -20,6 +20,7 @@ pub trait AgentAdapter: Send {
 }
 
 /// Claude의 stream-json 연결과 대기 중인 도구 승인
+#[derive(Default)]
 pub struct Claude {
     pending: HashMap<String, Value>,
     session: Option<String>,

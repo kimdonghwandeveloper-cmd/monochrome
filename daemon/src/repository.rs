@@ -98,10 +98,10 @@ pub fn save(
 pub fn session(conn: &Connection, agent: &Agent) -> rusqlite::Result<(String, Option<String>)> {
     let prior = conn.query_row("SELECT id,external_session_id,cwd FROM sessions WHERE agent_id=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1",
         [&agent.id], |r| Ok((r.get::<_,String>(0)?, r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?))).optional()?;
-    if let Some((id, external, cwd)) = prior {
-        if cwd.as_deref() == Some(&agent.config.settings.cwd) {
-            return Ok((id, external));
-        }
+    if let Some((id, external, cwd)) = prior
+        && cwd.as_deref() == Some(&agent.config.settings.cwd)
+    {
+        return Ok((id, external));
     }
     let id = crate::server::new_token().map_err(|_| rusqlite::Error::InvalidQuery)?;
     conn.execute(
