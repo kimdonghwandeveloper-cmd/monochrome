@@ -82,6 +82,7 @@
 - **2-1.** 저장소 구조를 만든다: `daemon/`(Rust), `app/`(Tauri + React), `shared/`(타입 정의).
 - **2-2.** Rust 데몬의 기본 구조를 만든다: tokio 런타임, 설정 파일, 로그.
 - **2-3.** 데몬과 화면 사이 통신 방식을 정한다. 로컬 WebSocket 또는 Tauri IPC.
+  - 결정: 로컬 WebSocket(127.0.0.1, 실행마다 새 토큰). 이유와 형식은 `docs/architecture.md` 참고.
 - **2-4.** SQLite 스키마를 만든다.
   - 테이블: agents, sessions, tasks, messages, notifications, usage_snapshots, settings
 - **2-5.** Tauri 앱 기본 틀을 만든다: 사이드바, 라우팅, 다크 테마.

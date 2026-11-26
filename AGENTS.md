@@ -15,6 +15,8 @@
    - `cargo.exe fmt --all -- --check`
    - `cargo.exe clippy --locked --all-targets --all-features -- -D warnings`
    - `cargo.exe test --locked --all-features`
+   - 화면(`app/`): `npm ci` 후 `npm run build` (타입 검사 + 빌드). npm 캐시는 `$env:npm_config_cache = 'D:\Monochrome\npm-cache'`로 D 드라이브를 쓴다.
+   - 테스트 후 `git status`가 깨끗해야 한다. `cargo test`가 `app/src/shared/`의 TypeScript 타입을 다시 만들기 때문에, 변경이 생기면 생성된 타입이 Rust 타입과 어긋난 것이다.
 
 - 테스트 워크트리에서는 코드를 수정하지 않는다. 실패하면 develop 워크트리에서 고친 뒤 다시 테스트한다.
 
@@ -39,6 +41,8 @@ C 드라이브는 여유 공간이 적으므로, 빌드·테스트 산출물은 
   - PowerShell: `$env:CARGO_TARGET_DIR = 'D:\Monochrome\target-main'; cargo.exe build`
 - 임시 파일, 로그, 스파이크(Phase 1) 프로토타입 등 크기가 커질 수 있는 결과물도 `D:\Monochrome\` 아래에 만든다.
 - 이후 프론트엔드(Tauri + React)의 `node_modules/`, Tauri 번들 결과물도 D 드라이브 워크트리 안에서만 생성한다.
+- 앱·데몬을 직접 실행할 때는 데이터 폴더를 D 드라이브로 지정한다: `$env:MONOCHROME_HOME = 'D:\Monochrome\data'` (없으면 `%APPDATA%\Monochrome`에 생긴다)
+- npm 캐시는 사용자 설정을 바꾸지 않고 명령마다 `$env:npm_config_cache = 'D:\Monochrome\npm-cache'`로 지정한다.
 - C 드라이브에 큰 파일을 만들어야 하는 작업이 생기면 진행 전에 사용자에게 먼저 확인한다.
 - Rust 툴체인과 의존성 캐시는 D 드라이브에 있다 (사용자 환경변수로 설정됨).
   - `CARGO_HOME = D:\Rust\cargo` (PATH: `D:\Rust\cargo\bin`)
