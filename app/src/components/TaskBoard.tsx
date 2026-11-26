@@ -13,11 +13,12 @@ export default function TaskBoard({ agents, agentStatuses }: { agents: Agent[]; 
   const connection = useConnectionState();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const [editor, setEditor] = useState<{ task: Task | null } | null>(null);
-  const ready = connection.status === "connected" && !loading && !pending;
+  const ready = connection.status === "connected" && loaded && !pending;
   useEffect(() => {
     if (connection.status !== "connected") return;
     let cancelled = false;
@@ -29,7 +30,7 @@ export default function TaskBoard({ agents, agentStatuses }: { agents: Agent[]; 
     void daemon.request({ method: "list_tasks" }).then((body) => {
       if (cancelled) return;
       if (body.kind !== "tasks") throw new Error("작업 보드 응답을 확인할 수 없습니다.");
-      setTasks(body.tasks); setLoading(false); finished = true;
+      setTasks(body.tasks); setLoaded(true); setLoading(false); finished = true;
     }).catch((cause: unknown) => { if (!cancelled) { setError(String(cause)); setLoading(false); finished = true; } });
     const timer = setInterval(() => { if (finished) setRevision((old) => old + 1); }, 15_000);
     return () => { cancelled = true; unsubscribe(); clearInterval(timer); };
@@ -63,7 +64,7 @@ export default function TaskBoard({ agents, agentStatuses }: { agents: Agent[]; 
     if (window.confirm(`“${task.input.title}” 작업을 삭제할까요?`)) void act({ method: "delete_task", task_id: task.id, expected_revision: task.revision });
   }
   return <section className="task-board" aria-labelledby="task-board-title">
-    <div className="task-board-heading"><div><h2 id="task-board-title">작업 흐름</h2><p className="muted">카드를 단계 또는 담당 대상으로 끌어 변경합니다. 선택 메뉴로도 변경할 수 있습니다.</p></div><div className="actions"><button disabled={!ready} onClick={() => { setEditor({ task: null }); setError(""); }}>+ 새 작업</button><button disabled={!ready} onClick={() => { setError(""); setRevision((old) => old + 1); }}>보드 새로고침</button></div></div>
+    <div className="task-board-heading"><div><h2 id="task-board-title">작업 흐름</h2><p className="muted">카드를 단계 또는 담당 대상으로 끌어 변경합니다. 선택 메뉴로도 변경할 수 있습니다.</p></div><div className="actions"><button disabled={!ready} onClick={() => { setEditor({ task: null }); setError(""); }}>+ 새 작업</button><button disabled={connection.status !== "connected" || loading || pending} onClick={() => { setError(""); setRevision((old) => old + 1); }}>보드 새로고침</button></div></div>
     {connection.status !== "connected" && <p className="warning" role="status">연결 끊김 · 작업 변경은 다시 연결된 뒤 가능합니다.</p>}
     {error && <p className="error" role="alert">{error}</p>}
     {loading && <p className="muted" role="status">작업을 불러오는 중…</p>}

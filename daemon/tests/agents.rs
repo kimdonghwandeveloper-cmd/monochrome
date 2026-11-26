@@ -684,3 +684,50 @@ async fn board_task_pause_resume_stop_and_duplicate_start() {
     shutdown.send(true).unwrap();
     manager.wait_stopped().await;
 }
+
+/// 직접 새 지시로 바꾼 일시정지 작업은 이후 턴 이벤트에 다시 연결되지 않는다.
+#[tokio::test]
+async fn direct_prompt_replaces_paused_board_task() {
+    let (manager, agent, shutdown) = setup("board-direct-replacement", true).await;
+    let created = create_task(&manager, &agent).await;
+    let mut rx = manager.events.subscribe();
+    manager
+        .request(Request::StartTask {
+            task_id: created.id.clone(),
+            expected_revision: created.revision,
+        })
+        .await
+        .unwrap();
+    until(
+        &mut rx,
+        |body| matches!(body, AgentEventBody::Message { role, .. } if role == "assistant"),
+    )
+    .await;
+    manager
+        .request(Request::PauseAgent {
+            agent_id: agent.id.clone(),
+        })
+        .await
+        .unwrap();
+    manager
+        .request(Request::SendPrompt {
+            agent_id: agent.id.clone(),
+            prompt: "REPLACEMENT".into(),
+        })
+        .await
+        .unwrap();
+    until(&mut rx, |body| matches!(body, AgentEventBody::Message { role, text } if role == "assistant" && text.trim() == "REPLACEMENT")).await;
+    let queued = task(&manager, &created.id).await;
+    assert_eq!(queued.execution, TaskExecution::Idle);
+    assert_eq!(queued.input.status, TaskStatus::Queued);
+    manager
+        .request(Request::StopAgent { agent_id: agent.id })
+        .await
+        .unwrap();
+    assert_eq!(
+        task(&manager, &created.id).await.input.status,
+        TaskStatus::Queued
+    );
+    shutdown.send(true).unwrap();
+    manager.wait_stopped().await;
+}
