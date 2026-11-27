@@ -52,7 +52,11 @@ pub fn store(root: &Path, input: Vec<ImageInput>) -> Result<Vec<StoredImage>, St
                 name: image.name,
                 mime: image.mime,
             };
-            std::fs::write(path(root, &item)?, bytes).map_err(|error| error.to_string())?;
+            let target = path(root, &item)?;
+            if let Err(error) = std::fs::write(&target, bytes) {
+                let _ = std::fs::remove_file(target);
+                return Err(error.to_string());
+            }
             Ok::<_, String>(item)
         })();
         match result {
@@ -102,4 +106,45 @@ pub fn load(root: &Path, images: &[StoredImage]) -> Result<Vec<ImageInput>, Stri
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// 실제 PNG 바이트를 가진 입력을 준비한다.
+    fn image() -> ImageInput {
+        ImageInput { name: "../한글.png".into(), mime: "image/png".into(), data_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL1kAAAAASUVORK5CYII=".into() }
+    }
+    /// MIME·바이트·용량·개수 검증을 거친 파일만 D 드라이브에 저장한다.
+    #[test]
+    fn image_validation_storage_and_cleanup() {
+        let root = crate::test_support::temp_dir("attachments");
+        let input = image();
+        let saved = store(&root, vec![input.clone()]).unwrap();
+        assert_eq!(load(&root, &saved).unwrap(), vec![input.clone()]);
+        assert_eq!(
+            path(&root, &saved[0]).unwrap().parent().unwrap(),
+            root.join("attachments")
+        );
+        assert!(!root.join("한글.png").exists());
+        remove(&root, &saved);
+        assert!(load(&root, &saved).is_err());
+        let mut bad = input.clone();
+        bad.mime = "image/jpeg".into();
+        assert!(store(&root, vec![input.clone(), bad]).is_err());
+        assert_eq!(
+            std::fs::read_dir(root.join("attachments")).unwrap().count(),
+            0
+        );
+        assert!(store(&root, vec![input.clone(); 4]).is_err());
+        let mut bad = input.clone();
+        bad.data_base64 = "invalid".into();
+        assert!(store(&root, vec![bad]).is_err());
+        let mut large = input.clone();
+        large.data_base64 = STANDARD.encode(vec![0u8; 2 * 1024 * 1024 + 1]);
+        assert!(store(&root, vec![large]).is_err());
+        let mut bad = saved[0].clone();
+        bad.id = "../outside".into();
+        assert!(path(&root, &bad).is_err());
+    }
 }

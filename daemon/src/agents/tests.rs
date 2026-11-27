@@ -9,6 +9,131 @@ fn fixture(source: &str) -> Vec<Value> {
         .collect()
 }
 
+/// 텍스트를 수정하지 않고 Claude·Codex 이미지 입력을 생성하며 첫 턴의 첨부만 보존한다.
+#[test]
+fn image_messages_preserve_text_and_codex_initialization() {
+    let image = ImageInput {
+        name: "사진.png".into(),
+        mime: "image/png".into(),
+        data_base64: "aGVsbG8=".into(),
+    };
+    let text = "  한글\n`$() ";
+    let mut claude = Claude::new();
+    let output = claude
+        .message_images(text, std::slice::from_ref(&image))
+        .unwrap();
+    assert_eq!(output[0]["message"]["content"][0]["text"], text);
+    assert_eq!(
+        output[0]["message"]["content"][1]["source"]["data"],
+        image.data_base64
+    );
+    let mut codex = Codex::new(AgentSettings::default(), None);
+    let initialize = codex.initialize();
+    assert!(codex.message_images(text, &[image]).unwrap().is_empty());
+    let (_, next) = codex
+        .receive(&json!({"id":initialize[0]["id"],"result":{}}))
+        .unwrap();
+    let (_, next) = codex
+        .receive(&json!({"id":next[1]["id"],"result":{"thread":{"id":"thread"}}}))
+        .unwrap();
+    assert_eq!(next[0]["params"]["input"][0]["text"], text);
+    assert_eq!(
+        next[0]["params"]["input"][1],
+        json!({"type":"image","url":"data:image/png;base64,aGVsbG8="})
+    );
+    assert_eq!(
+        codex.message_images("next", &[]).unwrap()[0]["params"]["input"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// 최근 200건 출력 제한과 표시 상태·이미지 재개 기록의 독립성을 검증한다.
+#[test]
+fn terminal_history_is_bounded_and_keeps_paused_attachments() {
+    let root = crate::test_support::temp_dir("terminal-history");
+    let conn = crate::db::open(&root.join("test.db")).unwrap();
+    let agent = repository::save(
+        &conn,
+        "terminal",
+        &AgentConfig {
+            kind: AgentKind::Claude,
+            name: "terminal".into(),
+            command: vec![],
+            settings: AgentSettings {
+                cwd: root.display().to_string(),
+                ..Default::default()
+            },
+        },
+        true,
+    )
+    .unwrap();
+    let session = repository::session(&conn, &agent).unwrap().0;
+    let images = vec![StoredImage {
+        id: "a".repeat(64),
+        name: "이미지.png".into(),
+        mime: "image/png".into(),
+    }];
+    let mut bodies = vec![
+        AgentEventBody::State {
+            status: "running".into(),
+        },
+        AgentEventBody::Message {
+            role: "user".into(),
+            text: "원본 지시".into(),
+        },
+        AgentEventBody::Attachments {
+            images: images.clone(),
+        },
+    ];
+    bodies.extend((0..205).map(|n| AgentEventBody::Tool {
+        name: "Read".into(),
+        detail: format!("{n} 한글\u{1b}[2J"),
+    }));
+    for body in bodies {
+        repository::record(
+            &conn,
+            &AgentEvent {
+                agent_id: agent.id.clone(),
+                session_id: session.clone(),
+                at_ms: 1,
+                body,
+            },
+        )
+        .unwrap();
+    }
+    let output = repository::terminal_history(&conn, &agent.id).unwrap();
+    assert_eq!(output.len(), 200);
+    assert!(output.windows(2).all(|pair| pair[0].id < pair[1].id));
+    assert_eq!(
+        repository::terminal_status(&conn, &agent.id).unwrap(),
+        "running"
+    );
+    repository::record(
+        &conn,
+        &AgentEvent {
+            agent_id: agent.id.clone(),
+            session_id: session.clone(),
+            at_ms: 2,
+            body: AgentEventBody::Paused,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        repository::terminal_status(&conn, &agent.id).unwrap(),
+        "paused"
+    );
+    assert_eq!(repository::last_images(&conn, &agent.id).unwrap(), images);
+    assert_eq!(
+        repository::paused_prompt(&conn, &agent.id)
+            .unwrap()
+            .as_deref(),
+        Some("원본 지시")
+    );
+}
+
 /// 항상 허용이 세션에만 적용되고 입력·원래 RPC id·제공된 결정 목록을 보존한다.
 #[test]
 fn scoped_permissions_use_native_session_decisions() {
