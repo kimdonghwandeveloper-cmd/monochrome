@@ -18,16 +18,26 @@ export function terminalText(text: string): string {
 /** 구조화된 실행 이벤트를 읽을 수 있는 출력으로 표시한다. */
 export function describeTerminal(body: AgentEventBody): string {
   switch (body.type) {
-    case "message": return `${body.role === "user" ? "나" : "에이전트"}: ${body.text}`;
-    case "attachments": return `첨부 이미지: ${body.images.map((image) => image.name).join(", ")}`;
-    case "tool": return body.name === "token_usage" ? "" : `도구 · ${body.name}\n${body.detail}`;
-    case "approval": return `승인 대기 · ${body.tool}\n${body.input_json}`;
-    case "approval_resolved": return `승인 응답 · ${body.allow ? "허용" : "거부"}`;
-    case "paused": return "일시정지 · 재개 대기";
-    case "state": return `상태 · ${body.status}`;
-    case "error": return `오류 · ${body.message}`;
-    case "turn_completed": return body.failed ? "턴 실패" : "턴 종료";
-    default: return "";
+    case "message":
+      return `${body.role === "user" ? "나" : "에이전트"}: ${body.text}`;
+    case "attachments":
+      return `첨부 이미지: ${body.images.map((image) => image.name).join(", ")}`;
+    case "tool":
+      return body.name === "token_usage" ? "" : `도구 · ${body.name}\n${body.detail}`;
+    case "approval":
+      return `승인 대기 · ${body.tool}\n${body.input_json}`;
+    case "approval_resolved":
+      return `승인 응답 · ${body.allow ? "허용" : "거부"}`;
+    case "paused":
+      return "일시정지 · 재개 대기";
+    case "state":
+      return `상태 · ${body.status}`;
+    case "error":
+      return `오류 · ${body.message}`;
+    case "turn_completed":
+      return body.failed ? "턴 실패" : "턴 종료";
+    default:
+      return "";
   }
 }
 
@@ -46,8 +56,21 @@ export function supportsImages(agent: Agent): boolean {
 /** 파일 선택과 붙여넣기 모두 같은 개수·용량 제한을 적용한다. */
 export function imageSelectionError(current: ImageInput[], files: File[]): string | null {
   if (current.length + files.length > 3) return "이미지는 최대 3개까지 첨부할 수 있습니다.";
-  if (files.some((file) => !["image/png", "image/jpeg", "image/webp"].includes(file.type))) return "PNG·JPEG·WebP 이미지를 선택하세요.";
-  if (files.some((file) => file.size > 2 * 1024 * 1024 || file.size === 0)) return "이미지는 개당 2 MiB 이하여야 합니다.";
-  if (current.reduce((size, image) => size + Math.floor(image.data_base64.length * 3 / 4) - (image.data_base64.endsWith("==") ? 2 : image.data_base64.endsWith("=") ? 1 : 0), 0) + files.reduce((size, file) => size + file.size, 0) > 4 * 1024 * 1024) return "첨부 이미지 합계는 4 MiB 이하여야 합니다.";
+  if (files.some((file) => !["image/png", "image/jpeg", "image/webp"].includes(file.type)))
+    return "PNG·JPEG·WebP 이미지를 선택하세요.";
+  if (files.some((file) => file.size > 2 * 1024 * 1024 || file.size === 0))
+    return "이미지는 개당 2 MiB 이하여야 합니다.";
+  if (
+    current.reduce(
+      (size, image) =>
+        size +
+        Math.floor((image.data_base64.length * 3) / 4) -
+        (image.data_base64.endsWith("==") ? 2 : image.data_base64.endsWith("=") ? 1 : 0),
+      0,
+    ) +
+      files.reduce((size, file) => size + file.size, 0) >
+    4 * 1024 * 1024
+  )
+    return "첨부 이미지 합계는 4 MiB 이하여야 합니다.";
   return null;
 }

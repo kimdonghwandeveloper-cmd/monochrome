@@ -14,9 +14,7 @@ type DaemonConnection = { port: number; token: string };
 
 /** 연결 상태 */
 export type ConnectionState =
-  | { status: "connecting" }
-  | { status: "connected"; version: string }
-  | { status: "disconnected"; reason: string };
+  { status: "connecting" } | { status: "connected"; version: string } | { status: "disconnected"; reason: string };
 
 type Pending = { resolve: (body: ResponseBody) => void; reject: (error: Error) => void };
 
@@ -152,7 +150,9 @@ class DaemonClient {
   /** 세션 이벤트와 연결 목록 변경을 구독한다 */
   subscribeEvents(listener: (event: DaemonEvent) => void): () => void {
     this.eventListeners.add(listener);
-    return () => { this.eventListeners.delete(listener); };
+    return () => {
+      this.eventListeners.delete(listener);
+    };
   }
 }
 
