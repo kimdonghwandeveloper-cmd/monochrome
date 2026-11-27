@@ -110,6 +110,15 @@ const MIGRATIONS: &[&str] = &[
     UPDATE sessions SET status = 'stopped', ended_at = started_at
         WHERE status IN ('starting', 'running', 'waiting');
     "#,
+    // 버전 3: 보드 상태와 실행 상태를 분리하고 수정 충돌·중복 배정을 막는다.
+    r#"
+    ALTER TABLE tasks ADD COLUMN execution_state TEXT NOT NULL DEFAULT 'idle'
+        CHECK (execution_state IN ('idle', 'running', 'paused'));
+    ALTER TABLE tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX tasks_session ON tasks(session_id);
+    CREATE UNIQUE INDEX tasks_one_active_per_agent ON tasks(assigned_agent_id)
+        WHERE execution_state IN ('running','paused');
+    "#,
 ];
 
 /// 최신 스키마 버전
@@ -215,6 +224,27 @@ mod tests {
         drop(open(&path).unwrap());
         let conn = open(&path).unwrap();
         assert_eq!(schema_version(&conn).unwrap(), latest_version());
+    }
+
+    /// 버전 2의 기존 작업·담당·설명을 유지하며 실행 상태와 수정 버전을 추가한다.
+    #[test]
+    fn version_two_tasks_survive_upgrade() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        for sql in MIGRATIONS.iter().take(2) {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 2).unwrap();
+        conn.execute("INSERT INTO agents(id,kind,name,created_at,updated_at) VALUES('a','custom','agent',1,1)", []).unwrap();
+        conn.execute("INSERT INTO tasks(id,title,description,status,assigned_agent_id,created_at,updated_at) VALUES('old','기존 작업','설명','review','a',1,2)", []).unwrap();
+        migrate(&mut conn).unwrap();
+        let task = crate::tasks::get(&conn, "old").unwrap();
+        assert_eq!(task.input.title, "기존 작업");
+        assert_eq!(task.input.description, "설명");
+        assert_eq!(task.input.assigned_agent_id.as_deref(), Some("a"));
+        assert_eq!(task.input.status, monochrome_shared::TaskStatus::Review);
+        assert_eq!(task.execution, monochrome_shared::TaskExecution::Idle);
+        assert_eq!(task.revision, 0);
     }
 
     /// 데몬보다 새 버전의 데이터베이스는 열지 않는지 확인한다

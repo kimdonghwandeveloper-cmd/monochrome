@@ -13,6 +13,8 @@ use ts_rs::TS;
 
 mod agents;
 pub use agents::*;
+mod tasks;
+pub use tasks::*;
 
 /// 데몬이 stdout에 한 줄 JSON으로 쓰는 알림
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -66,8 +68,20 @@ pub enum Request {
     DeleteAgent { agent_id: String },
     /// 지시 전송 또는 마지막 세션 재개
     SendPrompt { agent_id: String, prompt: String },
+    /// 출력 화면의 입력창에서 텍스트와 이미지를 함께 전송한다.
+    SendMessage {
+        agent_id: String,
+        prompt: String,
+        images: Vec<ImageInput>,
+    },
+    /// 마지막 세션의 최근 출력 200건과 저장 순서를 읽는다.
+    TerminalHistory { agent_id: String },
     /// 현재 턴 중지
     StopAgent { agent_id: String },
+    /// 현재 턴을 중단하고 재개 가능한 일시정지 기록을 남긴다
+    PauseAgent { agent_id: String },
+    /// 일시정지한 마지막 지시를 같은 세션에서 이어 실행한다
+    ResumeAgent { agent_id: String },
     /// 대기 중인 승인에 응답
     ResolveApproval {
         agent_id: String,
@@ -76,6 +90,36 @@ pub enum Request {
     },
     /// 마지막 세션의 이벤트·사용량 읽기
     AgentHistory { agent_id: String },
+    /// 모든 세션의 최근 활동 최대 200건을 읽는다
+    ActivityHistory,
+    /// 모든 에이전트의 미처리 승인 요청을 저장 순서로 읽는다.
+    PendingApprovals,
+    /// 저장 알림 id가 일치하는 요청에만 응답한다.
+    ResolveQueuedApproval {
+        #[ts(type = "number")]
+        approval_id: i64,
+        decision: ApprovalDecision,
+    },
+    /// 작업 보드 조회
+    ListTasks,
+    /// 작업 생성
+    CreateTask { input: TaskInput },
+    /// 마지막으로 확인한 버전이 같을 때만 작업 변경
+    UpdateTask {
+        task_id: String,
+        expected_revision: u32,
+        input: TaskInput,
+    },
+    /// 실행하지 않는 작업 삭제
+    DeleteTask {
+        task_id: String,
+        expected_revision: u32,
+    },
+    /// 담당 에이전트에 작업 지시 전송
+    StartTask {
+        task_id: String,
+        expected_revision: u32,
+    },
     /// PNG·JPEG·WebP 아이콘 업로드 (최대 2 MiB)
     SetAgentIcon {
         agent_id: String,
@@ -120,11 +164,8 @@ pub enum ResponseBody {
     Pong,
     /// `daemon_info`의 응답
     DaemonInfo(DaemonInfo),
-    /// `list_agents`의 응답
-    Agents {
-        /// 등록된 에이전트
-        agents: Vec<AgentSummary>,
-    },
+    /// `list_agents`의 응답: 등록된 에이전트
+    Agents { agents: Vec<AgentSummary> },
     /// 설치 확인 결과
     Detection { results: Vec<Detection> },
     /// 등록된 연결과 설정
@@ -137,6 +178,19 @@ pub enum ResponseBody {
     History {
         events: Vec<AgentEvent>,
         usage: Vec<UsageWindow>,
+    },
+    /// 저장 순서 내림차순의 최근 활동
+    Activity { entries: Vec<ActivityEntry> },
+    /// 작업 보드 목록
+    Tasks { tasks: Vec<Task> },
+    /// 저장한 작업
+    Task { task: Task },
+    /// 최신 승인 대기열.
+    Approvals { approvals: Vec<PendingApproval> },
+    /// 터미널 출력 복원.
+    Terminal {
+        entries: Vec<TerminalEntry>,
+        status: String,
     },
     /// 삭제·중지·승인 응답
     Ok,
@@ -164,9 +218,16 @@ pub enum DaemonEvent {
         version: String,
     },
     /// 실행 중 받은 공통 이벤트 (DB에 기록된 뒤 전달)
-    AgentEvent { event: AgentEvent },
+    AgentEvent {
+        event: AgentEvent,
+        // agent_events의 저장 순서. 같은 시각의 이벤트도 구분한다.
+        #[ts(type = "number")]
+        record_id: i64,
+    },
     /// 연결 목록이 바뀜
     AgentsChanged,
+    /// 작업 생성·수정·삭제·실행 배정 알림
+    TasksChanged,
 }
 
 /// 데몬 정보

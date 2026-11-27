@@ -112,7 +112,7 @@ pub fn session(conn: &Connection, agent: &Agent) -> rusqlite::Result<(String, Op
 }
 
 /// 이벤트와 상태·사용량·승인 알림을 한 트랜잭션으로 저장한다
-pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<()> {
+pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<i64> {
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO agent_events(session_id,event_json) VALUES(?1,?2)",
@@ -121,6 +121,7 @@ pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<()> {
             serde_json::to_string(event).map_err(json_error)?
         ],
     )?;
+    let record_id = tx.last_insert_rowid();
     match &event.body {
         AgentEventBody::Session { external_id } => {
             tx.execute(
@@ -130,6 +131,13 @@ pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<()> {
         }
         AgentEventBody::State { status } => {
             tx.execute("UPDATE sessions SET status=?2,ended_at=CASE WHEN ?2 IN ('stopped','failed') THEN ?3 ELSE NULL END WHERE id=?1",params![event.session_id,status,event.at_ms])?;
+        }
+        AgentEventBody::Paused => {
+            // sessions.status는 프로세스 상태다. 재개 의도는 Paused 이벤트로 별도 보존한다.
+            tx.execute(
+                "UPDATE sessions SET status='stopped',ended_at=?2 WHERE id=?1",
+                params![event.session_id, event.at_ms],
+            )?;
         }
         AgentEventBody::Approval {
             request_id,
@@ -146,7 +154,7 @@ pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<()> {
         AgentEventBody::ApprovalResolved { request_id, .. } => {
             tx.execute("UPDATE notifications SET resolved_at=?3 WHERE session_id=?1 AND json_extract(payload_json,'$.request_id')=?2 AND resolved_at IS NULL",params![event.session_id,request_id,event.at_ms])?;
             tx.execute(
-                "UPDATE sessions SET status='running' WHERE id=?1",
+                "UPDATE sessions SET status=CASE WHEN EXISTS(SELECT 1 FROM notifications WHERE session_id=?1 AND kind='approval' AND resolved_at IS NULL) THEN 'waiting' ELSE 'running' END WHERE id=?1",
                 [&event.session_id],
             )?;
         }
@@ -166,10 +174,85 @@ pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<()> {
     }
     if matches!(&event.body, AgentEventBody::State {status} if status=="stopped" || status=="failed")
         || matches!(&event.body, AgentEventBody::TurnCompleted { .. })
+        || matches!(&event.body, AgentEventBody::Paused)
     {
         tx.execute("UPDATE notifications SET resolved_at=?2 WHERE session_id=?1 AND kind='approval' AND resolved_at IS NULL",params![event.session_id,event.at_ms])?;
     }
-    tx.commit()
+    crate::tasks::record(&tx, &event.session_id, event.at_ms, &event.body)?;
+    tx.commit()?;
+    Ok(record_id)
+}
+
+/// 활동에 해당하는 이벤트만 표시 크기를 제한해 반환한다. 원본 DB 기록은 유지한다.
+pub fn activity_entry(id: i64, mut event: AgentEvent) -> Option<ActivityEntry> {
+    let mut truncated = false;
+    match &mut event.body {
+        AgentEventBody::Tool { name, detail } => {
+            truncated |= limit_activity_text(name, 256);
+            truncated |= limit_activity_text(detail, 8192);
+        }
+        AgentEventBody::Approval {
+            tool, input_json, ..
+        } => {
+            truncated |= limit_activity_text(tool, 256);
+            truncated |= limit_activity_text(input_json, 8192);
+        }
+        AgentEventBody::Error { message } => truncated |= limit_activity_text(message, 8192),
+        AgentEventBody::TurnCompleted { usage_json, .. } => {
+            truncated |= limit_activity_text(usage_json, 8192)
+        }
+        AgentEventBody::State { .. }
+        | AgentEventBody::Paused
+        | AgentEventBody::ApprovalResolved { .. } => {}
+        _ => return None,
+    }
+    Some(ActivityEntry {
+        id,
+        event,
+        truncated,
+    })
+}
+
+/// UTF-8 문자의 중간을 자르지 않고 활동 표시 문자열의 바이트 수를 제한한다.
+fn limit_activity_text(text: &mut String, limit: usize) -> bool {
+    if text.len() <= limit {
+        return false;
+    }
+    let mut boundary = limit;
+    while !text.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    text.truncate(boundary);
+    true
+}
+
+/// 에이전트의 모든 세션에서 최근 활동 200건을 저장 순서로 읽는다.
+pub fn activity(conn: &Connection) -> rusqlite::Result<Vec<ActivityEntry>> {
+    conn.prepare("SELECT id,event_json FROM agent_events WHERE json_extract(event_json,'$.body.type') IN ('tool','approval','approval_resolved','error','state','paused','turn_completed') ORDER BY id DESC LIMIT 200")?
+        .query_map([], |row| {
+            let event: String = row.get(1)?;
+            let event = serde_json::from_str(&event).map_err(json_error)?;
+            activity_entry(row.get(0)?, event).ok_or(rusqlite::Error::InvalidQuery)
+        })?.collect()
+}
+
+/// 마지막 세션이 일시정지 중일 때만 재개할 사용자 지시를 돌려준다.
+pub fn paused_prompt(conn: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+    let (events, _) = history(conn, id)?;
+    let mut paused = false;
+    let mut prompt = None;
+    for event in events {
+        match event.body {
+            AgentEventBody::Paused => paused = true,
+            AgentEventBody::State { .. } | AgentEventBody::TurnCompleted { .. } => paused = false,
+            AgentEventBody::Message { role, text } if role == "user" => {
+                prompt = Some(text);
+                paused = false;
+            }
+            _ => {}
+        }
+    }
+    Ok(if paused { prompt } else { None })
 }
 
 /// 비정상 종료된 실행을 이벤트와 상태 모두에서 중단으로 복구한다
@@ -193,6 +276,8 @@ pub fn recover(conn: &Connection) -> rusqlite::Result<()> {
             },
         )?;
     }
+    // 예약 후 프로세스 시작 전에 중단된 경우 세션이 idle이어도 실행 예약을 해제한다.
+    conn.execute("UPDATE tasks SET status='queued',execution_state='idle',revision=revision+1,updated_at=?1 WHERE execution_state='running'", [crate::now_ms()])?;
     Ok(())
 }
 
@@ -217,6 +302,58 @@ pub fn history(
     let usage = conn.prepare("SELECT window_label,window_minutes,used_percent,resets_at,source FROM usage_snapshots WHERE agent_id=?1 AND id IN (SELECT MAX(id) FROM usage_snapshots WHERE agent_id=?1 GROUP BY window_label,source) ORDER BY id")?
         .query_map([id], |r| Ok(UsageWindow {label:r.get(0)?,window_minutes:r.get(1)?,used_percent:r.get(2)?,resets_at_ms:r.get(3)?,source:r.get(4)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok((events, usage))
+}
+
+/// 마지막 세션의 최근 200건만 저장 순서대로 반환한다.
+pub fn terminal_history(conn: &Connection, id: &str) -> rusqlite::Result<Vec<TerminalEntry>> {
+    get(conn, id)?;
+    let mut entries = conn.prepare("SELECT id,event_json FROM agent_events WHERE session_id=(SELECT id FROM sessions WHERE agent_id=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1) ORDER BY id DESC LIMIT 200")?
+        .query_map([id], |row| { let text: String = row.get(1)?; Ok(TerminalEntry { id: row.get(0)?, event: serde_json::from_str(&text).map_err(json_error)? }) })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    entries.reverse();
+    Ok(entries)
+}
+
+/// 마지막 사용자 메시지 뒤에 기록한 첨부를 읽어 일시정지 재개에 사용한다.
+pub fn last_images(conn: &Connection, id: &str) -> rusqlite::Result<Vec<StoredImage>> {
+    let (events, _) = history(conn, id)?;
+    let mut images = vec![];
+    for event in events {
+        match event.body {
+            AgentEventBody::Message { role, .. } if role == "user" => images.clear(),
+            AgentEventBody::Attachments { images: incoming } => images = incoming,
+            _ => {}
+        }
+    }
+    Ok(images)
+}
+
+/// 연결 삭제 전에 해당 에이전트의 모든 세션에서 참조한 첨부를 모은다.
+pub fn image_refs(conn: &Connection, id: &str) -> rusqlite::Result<Vec<StoredImage>> {
+    let events = conn.prepare("SELECT e.event_json FROM agent_events e JOIN sessions s ON s.id=e.session_id WHERE s.agent_id=?1 AND json_extract(e.event_json,'$.body.type')='attachments'")?
+        .query_map([id], |row| { let text: String = row.get(0)?; serde_json::from_str::<AgentEvent>(&text).map_err(json_error) })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(events
+        .into_iter()
+        .flat_map(|event| match event.body {
+            AgentEventBody::Attachments { images } => images,
+            _ => vec![],
+        })
+        .collect())
+}
+
+/// 표시 이력이 잘려도 DB의 실제 세션 상태와 일시정지 의도를 유지한다.
+pub fn terminal_status(conn: &Connection, id: &str) -> rusqlite::Result<String> {
+    let row = conn.query_row("SELECT id,status FROM sessions WHERE agent_id=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1", [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).optional()?;
+    let Some((session, status)) = row else {
+        return Ok("idle".into());
+    };
+    let last: Option<String> = conn.query_row("SELECT json_extract(event_json,'$.body.type') FROM agent_events WHERE session_id=?1 ORDER BY id DESC LIMIT 1", [&session], |row| row.get(0)).optional()?;
+    Ok(
+        if status == "stopped" && last.as_deref() == Some("paused") {
+            "paused".into()
+        } else {
+            status
+        },
+    )
 }
 
 /// 허용한 래스터 이미지만 서명과 크기로 구별한다 (SVG는 받지 않는다)

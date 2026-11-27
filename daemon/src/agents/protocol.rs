@@ -9,10 +9,28 @@ pub trait AgentAdapter: Send {
     fn initialize(&mut self) -> Vec<Value>;
     /// 지시를 프로토콜 메시지로 바꾼다
     fn message(&mut self, prompt: &str) -> Result<Vec<Value>, String>;
+    /// 이미지 미지원 어댑터는 입력을 누락시키지 않고 명시적으로 거부한다.
+    fn message_images(
+        &mut self,
+        prompt: &str,
+        images: &[ImageInput],
+    ) -> Result<Vec<Value>, String> {
+        if !images.is_empty() {
+            return Err("이 연결은 이미지 입력을 지원하지 않습니다".into());
+        }
+        self.message(prompt)
+    }
     /// 출력 한 줄을 공통 이벤트와 후속 프로토콜 메시지로 바꾼다
     fn receive(&mut self, value: &Value) -> Result<(Vec<AgentEventBody>, Vec<Value>), String>;
     /// 승인 요청에 대한 응답을 만든다
     fn approval(&mut self, id: &str, allow: bool) -> Result<Value, String>;
+    /// 반복 승인을 지원하지 않는 어댑터는 범위 확장 요청을 거부한다.
+    fn approval_scoped(&mut self, id: &str, decision: ApprovalDecision) -> Result<Value, String> {
+        if decision == ApprovalDecision::AllowSession {
+            return Err("이 실행 방식은 세션 승인을 지원하지 않습니다".into());
+        }
+        self.approval(id, decision.allowed())
+    }
     /// 턴 중단 요청. None이면 프로세스 종료와 세션 재개를 사용한다
     fn interrupt(&mut self) -> Option<Value>;
     /// 실행 없이 사용량을 조회할 수 있을 때 요청을 만든다
@@ -43,6 +61,21 @@ impl AgentAdapter for Claude {
     fn message(&mut self, prompt: &str) -> Result<Vec<Value>, String> {
         Ok(vec![
             json!({"type":"user","message":{"role":"user","content":prompt}}),
+        ])
+    }
+    /// Claude의 이미지 블록에 텍스트와 실제 이미지 바이트를 함께 전달한다.
+    fn message_images(
+        &mut self,
+        prompt: &str,
+        images: &[ImageInput],
+    ) -> Result<Vec<Value>, String> {
+        if images.is_empty() {
+            return self.message(prompt);
+        }
+        let mut content = vec![json!({"type":"text","text":prompt})];
+        content.extend(images.iter().map(|image| json!({"type":"image","source":{"type":"base64","media_type":image.mime,"data":image.data_base64}})));
+        Ok(vec![
+            json!({"type":"user","message":{"role":"user","content":content}}),
         ])
     }
     /// 세션·본문·도구·승인·한도를 공통 이벤트로 읽는다
@@ -83,8 +116,7 @@ impl AgentAdapter for Claude {
                     .as_str()
                     .ok_or("Claude 승인 id 누락")?
                     .to_string();
-                self.pending
-                    .insert(id.clone(), v["request"]["input"].clone());
+                self.pending.insert(id.clone(), v["request"].clone());
                 out.push(AgentEventBody::Approval {
                     request_id: id,
                     tool: text(&v["request"]["tool_name"]),
@@ -135,18 +167,35 @@ impl AgentAdapter for Claude {
     }
     /// 요청 당시의 입력을 그대로 돌려주며 승인 또는 거부한다
     fn approval(&mut self, id: &str, allow: bool) -> Result<Value, String> {
-        let input = self
+        let request = self
             .pending
             .remove(id)
             .ok_or("이미 처리되었거나 없는 승인 요청입니다")?;
         let response = if allow {
-            json!({"behavior":"allow","updatedInput":input})
+            json!({"behavior":"allow","updatedInput":request["input"]})
         } else {
             json!({"behavior":"deny","message":"사용자가 거부했습니다"})
         };
         Ok(
             json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":response}}),
         )
+    }
+    /// 현재 도구만 세션 규칙에 추가하며 사용자 설정 파일에는 저장하지 않는다.
+    fn approval_scoped(&mut self, id: &str, decision: ApprovalDecision) -> Result<Value, String> {
+        let tool = self
+            .pending
+            .get(id)
+            .and_then(|request| request["tool_name"].as_str())
+            .unwrap_or("")
+            .to_string();
+        if decision == ApprovalDecision::AllowSession && tool.is_empty() {
+            return Err("승인할 도구 이름이 없습니다".into());
+        }
+        let mut value = self.approval(id, decision.allowed())?;
+        if decision == ApprovalDecision::AllowSession {
+            value["response"]["response"]["updatedPermissions"] = claude_session_permission(&tool);
+        }
+        Ok(value)
     }
     /// 확인되지 않은 중단 제어 대신 프로세스를 종료한다
     fn interrupt(&mut self) -> Option<Value> {
@@ -168,6 +217,7 @@ pub struct Codex {
     turn: Option<String>,
     ready: bool,
     queued: Option<String>,
+    queued_images: Vec<ImageInput>,
 }
 impl Codex {
     /// 기존 스레드 id가 있으면 초기화 뒤 resume한다
@@ -181,6 +231,7 @@ impl Codex {
             turn: None,
             ready: false,
             queued: None,
+            queued_images: vec![],
         }
     }
     /// 응답을 구별할 수 있도록 번호를 붙인다
@@ -191,10 +242,9 @@ impl Codex {
     }
     /// 준비된 스레드에 새 턴을 시작한다
     fn turn_start(&mut self, prompt: &str) -> Value {
-        self.rpc(
-            "turn/start",
-            json!({"threadId":self.thread,"input":[{"type":"text","text":prompt}]}),
-        )
+        let mut input = vec![json!({"type":"text","text":prompt})];
+        input.extend(std::mem::take(&mut self.queued_images).iter().map(|image| json!({"type":"image","url":format!("data:{};base64,{}",image.mime,image.data_base64)})));
+        self.rpc("turn/start", json!({"threadId":self.thread,"input":input}))
     }
 }
 impl AgentAdapter for Codex {
@@ -210,6 +260,15 @@ impl AgentAdapter for Codex {
             self.queued = Some(prompt.into());
             Ok(vec![])
         }
+    }
+    /// 스레드 초기화 중인 이미지도 첫 턴까지 보존하고 다음 턴에는 재전송하지 않는다.
+    fn message_images(
+        &mut self,
+        prompt: &str,
+        images: &[ImageInput],
+    ) -> Result<Vec<Value>, String> {
+        self.queued_images = images.to_vec();
+        self.message(prompt)
     }
     /// RPC 응답·실행 알림·승인·한도를 처리한다
     fn receive(&mut self, v: &Value) -> Result<(Vec<AgentEventBody>, Vec<Value>), String> {
@@ -228,7 +287,7 @@ impl AgentAdapter for Codex {
                     });
                 } else {
                     let key = v["id"].to_string();
-                    self.pending.insert(key.clone(), v["id"].clone());
+                    self.pending.insert(key.clone(), v.clone());
                     out.push(AgentEventBody::Approval {
                         request_id: key,
                         tool: method.into(),
@@ -338,11 +397,44 @@ impl AgentAdapter for Codex {
     }
     /// JSON-RPC 서버 요청의 원래 id로 응답한다
     fn approval(&mut self, id: &str, allow: bool) -> Result<Value, String> {
-        let id = self
+        let request = self
             .pending
             .remove(id)
             .ok_or("이미 처리되었거나 없는 승인 요청입니다")?;
-        Ok(json!({"id":id,"result":{"decision":if allow{"accept"}else{"decline"}}}))
+        Ok(json!({"id":request["id"],"result":{"decision":if allow{"accept"}else{"decline"}}}))
+    }
+    /// CLI가 지원하는 경우에만 세션 승인 결정을 전달한다.
+    fn approval_scoped(&mut self, id: &str, decision: ApprovalDecision) -> Result<Value, String> {
+        let request = self
+            .pending
+            .get(id)
+            .ok_or("이미 처리되었거나 없는 승인 요청입니다")?;
+        let cancel = decision == ApprovalDecision::Deny
+            && request["params"]["availableDecisions"]
+                .as_array()
+                .is_some_and(|choices| {
+                    !choices.iter().any(|item| item == "decline")
+                        && choices.iter().any(|item| item == "cancel")
+                });
+        if decision == ApprovalDecision::AllowSession
+            && request["params"]
+                .get("availableDecisions")
+                .is_some_and(|choices| {
+                    !choices
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(|item| item == "acceptForSession"))
+                })
+        {
+            return Err("CLI가 이 요청의 세션 승인을 제공하지 않습니다".into());
+        }
+        let mut value = self.approval(id, decision.allowed())?;
+        if decision == ApprovalDecision::AllowSession {
+            value["result"]["decision"] = json!("acceptForSession");
+        }
+        if cancel {
+            value["result"]["decision"] = json!("cancel");
+        }
+        Ok(value)
     }
     /// 실행 중인 턴을 중단하며 스레드는 유지한다
     fn interrupt(&mut self) -> Option<Value> {
@@ -416,6 +508,11 @@ impl AgentAdapter for CodexExec {
 /// JSON 문자열을 표시용 문자열로 읽는다
 fn text(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
+}
+
+/// 지정한 Claude 도구를 현재 프로세스 세션에서만 허용하는 규칙을 만든다.
+pub fn claude_session_permission(tool: &str) -> Value {
+    json!([{"type":"addRules","rules":[{"toolName":tool}],"behavior":"allow","destination":"session"}])
 }
 
 /// 계정별 창 길이를 보존하여 Codex 한도를 읽는다

@@ -108,12 +108,18 @@ pub struct UsageWindow {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export)]
 pub enum AgentEventBody {
+    /// 사용자 메시지에 함께 전달한 이미지의 저장 메타데이터.
+    Attachments {
+        images: Vec<StoredImage>,
+    },
     Session {
         external_id: String,
     },
     State {
         status: String,
     },
+    /// 실행 프로세스가 정리됐으며 사용자의 재개를 기다린다
+    Paused,
     Message {
         role: String,
         text: String,
@@ -152,4 +158,75 @@ pub struct AgentEvent {
     #[ts(type = "number")]
     pub at_ms: i64,
     pub body: AgentEventBody,
+}
+
+/// 활동 로그의 저장 순서와 표시용 이벤트. 긴 본문은 로그 응답에서만 제한한다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ActivityEntry {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub event: AgentEvent,
+    pub truncated: bool,
+}
+
+/// 한 번 승인·거부 또는 현재 CLI 세션에 한정한 반복 승인.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ApprovalDecision {
+    Allow,
+    Deny,
+    AllowSession,
+}
+
+impl ApprovalDecision {
+    /// 세션 승인도 현재 요청에는 허용 응답을 전달한다.
+    pub fn allowed(self) -> bool {
+        self != Self::Deny
+    }
+}
+
+/// 아직 처리하지 않은 승인 알림. 알림 id로 이전 요청의 재사용을 막는다.
+/// session_scope가 None이면 한 번 승인·거부만 제공한다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PendingApproval {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub agent_id: String,
+    pub session_id: String,
+    pub request_id: String,
+    pub tool: String,
+    pub input_json: String,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+    pub session_scope: Option<String>,
+}
+
+/// 화면에서 선택한 이미지. 요청 크기는 데몬에서 다시 검증한다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ImageInput {
+    pub name: String,
+    pub mime: String,
+    pub data_base64: String,
+}
+
+/// 이미지 파일은 데몬 데이터 폴더에 보관하고 이벤트에는 메타데이터만 남긴다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct StoredImage {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+}
+
+/// 터미널 복원에 사용하는 저장 순서와 표시용 이벤트.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TerminalEntry {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub event: AgentEvent,
 }

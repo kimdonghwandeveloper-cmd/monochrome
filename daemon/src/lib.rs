@@ -1,12 +1,15 @@
 //! Monochrome 데몬 라이브러리. 실행 파일(`main.rs`)과 통합 테스트가 함께 쓴다.
 
 pub mod agents;
+pub mod approvals;
+pub mod attachments;
 pub mod config;
 pub mod db;
 pub mod logging;
 pub mod paths;
 pub mod repository;
 pub mod server;
+pub mod tasks;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
