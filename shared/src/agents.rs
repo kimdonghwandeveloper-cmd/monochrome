@@ -108,6 +108,10 @@ pub struct UsageWindow {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export)]
 pub enum AgentEventBody {
+    /// 사용자 메시지에 함께 전달한 이미지의 저장 메타데이터.
+    Attachments {
+        images: Vec<StoredImage>,
+    },
     Session {
         external_id: String,
     },
@@ -198,4 +202,31 @@ pub struct PendingApproval {
     #[ts(type = "number")]
     pub created_at_ms: i64,
     pub session_scope: Option<String>,
+}
+
+/// 화면에서 선택한 이미지. 요청 크기는 데몬에서 다시 검증한다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ImageInput {
+    pub name: String,
+    pub mime: String,
+    pub data_base64: String,
+}
+
+/// 이미지 파일은 데몬 데이터 폴더에 보관하고 이벤트에는 메타데이터만 남긴다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct StoredImage {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+}
+
+/// 터미널 복원에 사용하는 저장 순서와 표시용 이벤트.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TerminalEntry {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub event: AgentEvent,
 }

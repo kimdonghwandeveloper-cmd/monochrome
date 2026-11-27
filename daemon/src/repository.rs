@@ -304,6 +304,45 @@ pub fn history(
     Ok((events, usage))
 }
 
+/// 마지막 세션의 최근 200건만 저장 순서대로 반환한다.
+pub fn terminal_history(conn: &Connection, id: &str) -> rusqlite::Result<Vec<TerminalEntry>> {
+    get(conn, id)?;
+    let mut entries = conn.prepare("SELECT id,event_json FROM agent_events WHERE session_id=(SELECT id FROM sessions WHERE agent_id=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1) ORDER BY id DESC LIMIT 200")?
+        .query_map([id], |row| { let text: String = row.get(1)?; Ok(TerminalEntry { id: row.get(0)?, event: serde_json::from_str(&text).map_err(json_error)? }) })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    entries.reverse();
+    Ok(entries)
+}
+
+/// 마지막 사용자 메시지 뒤에 기록한 첨부를 읽어 일시정지 재개에 사용한다.
+pub fn last_images(conn: &Connection, id: &str) -> rusqlite::Result<Vec<StoredImage>> {
+    let (events, _) = history(conn, id)?;
+    let mut images = vec![];
+    for event in events {
+        match event.body {
+            AgentEventBody::Message { role, .. } if role == "user" => images.clear(),
+            AgentEventBody::Attachments { images: incoming } => images = incoming,
+            _ => {}
+        }
+    }
+    Ok(images)
+}
+
+/// 표시 이력이 잘려도 DB의 실제 세션 상태와 일시정지 의도를 유지한다.
+pub fn terminal_status(conn: &Connection, id: &str) -> rusqlite::Result<String> {
+    let row = conn.query_row("SELECT id,status FROM sessions WHERE agent_id=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1", [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).optional()?;
+    let Some((session, status)) = row else {
+        return Ok("idle".into());
+    };
+    let last: Option<String> = conn.query_row("SELECT json_extract(event_json,'$.body.type') FROM agent_events WHERE session_id=?1 ORDER BY id DESC LIMIT 1", [&session], |row| row.get(0)).optional()?;
+    Ok(
+        if status == "stopped" && last.as_deref() == Some("paused") {
+            "paused".into()
+        } else {
+            status
+        },
+    )
+}
+
 /// 허용한 래스터 이미지만 서명과 크기로 구별한다 (SVG는 받지 않는다)
 pub fn icon_format(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() > 2 * 1024 * 1024 {

@@ -4,6 +4,7 @@ import type { Agent } from "../shared/Agent";
 import type { AgentEvent } from "../shared/AgentEvent";
 import { applyCardEvent, emptyCardState, highestUsage, statusLabel } from "./agentCardState";
 import AgentExecutionControls from "./AgentExecutionControls";
+import { Link } from "react-router-dom";
 
 /** 저장 기록을 읽는 동안 받은 이벤트를 재생해 누락 없이 카드 한 개를 표시한다. */
 export default function AgentCard({ agent, onStatus }: { agent: Agent; onStatus?: (id: string, status: string | null) => void }) {
@@ -67,5 +68,6 @@ export default function AgentCard({ agent, onStatus }: { agent: Agent; onStatus?
     </div>
     {Object.keys(state.approvals).length > 0 && <p><a href="#approval-queue">승인 대기열에서 처리 · {Object.keys(state.approvals).length}건</a></p>}
     <AgentExecutionControls agent={agent} status={state.status} ready={connected && loaded && !error} />
+    <Link to={`/terminal?agent=${encodeURIComponent(agent.id)}`}>터미널 열기</Link>
   </article>;
 }

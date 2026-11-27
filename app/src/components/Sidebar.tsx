@@ -6,6 +6,7 @@ import { useConnectionState } from "../daemon";
 /** 메뉴 항목 (주소, 이름) */
 const MENU: { to: string; label: string }[] = [
   { to: "/", label: "작업 현황" },
+  { to: "/terminal", label: "터미널" },
   { to: "/usage", label: "사용량·한도" },
   { to: "/integrations", label: "연동" },
   { to: "/agents/new", label: "에이전트 추가" },

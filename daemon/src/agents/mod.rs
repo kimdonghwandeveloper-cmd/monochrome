@@ -4,7 +4,11 @@ mod process_group;
 pub mod protocol;
 
 use crate::repository::{self, Database, access};
-use crate::{approvals, tasks};
+use crate::{
+    approvals,
+    attachments::{self, AgentPrompt},
+    tasks,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use monochrome_shared::*;
 use protocol::{AgentAdapter, Claude, Codex, CodexExec};
@@ -26,7 +30,7 @@ use tokio::{
 
 /// 에이전트 프로세스에 보내는 명령
 enum Control {
-    Prompt(String),
+    Prompt(AgentPrompt),
     Halt {
         pause: bool,
         reply: oneshot::Sender<Result<(), String>>,
@@ -182,6 +186,53 @@ impl Manager {
             return Err("데몬이 종료 중입니다".into());
         }
         match request {
+            Request::TerminalHistory { agent_id } => {
+                let (entries, status) = access(&self.db, move |conn| {
+                    Ok((
+                        repository::terminal_history(conn, &agent_id)?,
+                        repository::terminal_status(conn, &agent_id)?,
+                    ))
+                })
+                .await?;
+                Ok(ResponseBody::Terminal { entries, status })
+            }
+            Request::SendMessage {
+                agent_id,
+                prompt,
+                images,
+            } => {
+                let mut running = self.running.lock().await;
+                if !images.is_empty() {
+                    let id = agent_id.clone();
+                    let agent = access(&self.db, move |conn| repository::get(conn, &id)).await?;
+                    if agent.config.kind != AgentKind::Claude
+                        && !(agent.config.kind == AgentKind::Codex
+                            && !agent.config.settings.codex_exec)
+                    {
+                        return Err("이미지는 Claude 또는 Codex 대화형 연결에서 지원합니다".into());
+                    }
+                }
+                let root = self.root.clone();
+                let stored = tokio::task::spawn_blocking(move || attachments::store(&root, images))
+                    .await
+                    .map_err(|error| error.to_string())??;
+                let result = self
+                    .prompt(
+                        &mut running,
+                        agent_id,
+                        AgentPrompt {
+                            text: prompt,
+                            images: stored.clone(),
+                        },
+                        false,
+                        None,
+                    )
+                    .await;
+                if result.is_err() {
+                    attachments::remove(&self.root, &stored);
+                }
+                result
+            }
             Request::PendingApprovals => Ok(ResponseBody::Approvals {
                 approvals: access(&self.db, approvals::pending).await?,
             }),
@@ -265,7 +316,7 @@ impl Manager {
                 self.prompt(
                     &mut running,
                     agent,
-                    prompt,
+                    prompt.into(),
                     false,
                     Some((task_id, expected_revision)),
                 )
@@ -341,7 +392,7 @@ impl Manager {
             }
             Request::SendPrompt { agent_id, prompt } => {
                 let mut running = self.running.lock().await;
-                self.prompt(&mut running, agent_id, prompt, false, None)
+                self.prompt(&mut running, agent_id, prompt.into(), false, None)
                     .await
             }
             Request::PauseAgent { agent_id } => self.halt(agent_id, true).await,
@@ -349,10 +400,11 @@ impl Manager {
             Request::ResumeAgent { agent_id } => {
                 let mut running = self.running.lock().await;
                 let lookup = agent_id.clone();
-                let (agent, prompt) = access(&self.db, move |c| {
+                let (agent, prompt, images) = access(&self.db, move |c| {
                     Ok((
                         repository::get(c, &lookup)?,
                         repository::paused_prompt(c, &lookup)?,
+                        repository::last_images(c, &lookup)?,
                     ))
                 })
                 .await?;
@@ -364,8 +416,17 @@ impl Manager {
                     } else {
                         format!("{prefix}{original}")
                     };
-                self.prompt(&mut running, agent_id, prompt, true, None)
-                    .await
+                self.prompt(
+                    &mut running,
+                    agent_id,
+                    AgentPrompt {
+                        text: prompt,
+                        images,
+                    },
+                    true,
+                    None,
+                )
+                .await
             }
             Request::ResolveApproval {
                 agent_id,
@@ -544,11 +605,13 @@ impl Manager {
         &self,
         running: &mut HashMap<String, Running>,
         id: String,
-        prompt: String,
+        prompt: AgentPrompt,
         resumed: bool,
         task_start: Option<(String, u32)>,
     ) -> Result<ResponseBody, String> {
-        if prompt.trim().is_empty() || prompt.len() > 128 * 1024 + if resumed { 512 } else { 0 } {
+        if prompt.text.trim().is_empty()
+            || prompt.text.len() > 128 * 1024 + if resumed { 512 } else { 0 }
+        {
             return Err("지시는 비어 있지 않은 128 KiB 이하 텍스트여야 합니다".into());
         }
         if running.get(&id).is_some_and(|h| h.tx.is_closed()) {
@@ -617,7 +680,7 @@ impl Manager {
             let task = tokio::spawn(async move {
                 let busy = worker_busy;
                 let result = if ctx.agent.config.kind == AgentKind::Ollama {
-                    ollama(&ctx, &prompt, rx, shutdown).await
+                    ollama(&ctx, &prompt.text, rx, shutdown).await
                 } else {
                     process(&ctx, &root, external, &prompt, rx, busy.clone(), shutdown).await
                 };
@@ -797,16 +860,23 @@ impl Context {
         Ok(())
     }
     /// 실행 상태와 사용자 지시를 기록한다
-    async fn begin(&self, prompt: &str) -> Result<(), String> {
+    async fn begin(&self, prompt: &AgentPrompt) -> Result<(), String> {
         self.emit(AgentEventBody::State {
             status: "running".into(),
         })
         .await?;
         self.emit(AgentEventBody::Message {
             role: "user".into(),
-            text: prompt.into(),
+            text: prompt.text.clone(),
         })
-        .await
+        .await?;
+        if !prompt.images.is_empty() {
+            self.emit(AgentEventBody::Attachments {
+                images: prompt.images.clone(),
+            })
+            .await?;
+        }
+        Ok(())
     }
 }
 
@@ -977,12 +1047,12 @@ async fn process(
     ctx: &Context,
     root: &Path,
     external: Option<String>,
-    prompt: &str,
+    prompt: &AgentPrompt,
     mut rx: mpsc::Receiver<Control>,
     busy: Arc<AtomicBool>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), String> {
-    let (mut cmd, mut adapter, oneshot) = launch(ctx, root, external, prompt).await?;
+    let (mut cmd, mut adapter, oneshot) = launch(ctx, root, external, &prompt.text).await?;
     use std::process::Stdio;
     let mut child = cmd
         .stdin(Stdio::piped())
@@ -1006,7 +1076,10 @@ async fn process(
         write_json(&mut stdin, a.initialize()).await?;
         write_json(
             &mut stdin,
-            a.message(&role_prompt(&ctx.agent.config.settings, prompt))?,
+            a.message_images(
+                &role_prompt(&ctx.agent.config.settings, &prompt.text),
+                &attachments::load(root, &prompt.images)?,
+            )?,
         )
         .await?;
     }
@@ -1016,7 +1089,7 @@ async fn process(
             stdin
                 .as_mut()
                 .unwrap()
-                .write_all(role_prompt(&ctx.agent.config.settings, prompt).as_bytes())
+                .write_all(role_prompt(&ctx.agent.config.settings, &prompt.text).as_bytes())
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -1064,7 +1137,7 @@ async fn process(
                 Some(Control::Prompt(prompt))=>{
                     completed=false;ctx.begin(&prompt).await?;
                     let a=adapter.as_mut().ok_or("입력 어댑터가 없습니다")?;
-                    write_json(stdin.as_mut().ok_or("stdin이 닫혔습니다")?,a.message(&role_prompt(&ctx.agent.config.settings,&prompt))?).await?;
+                    write_json(stdin.as_mut().ok_or("stdin이 닫혔습니다")?,a.message_images(&role_prompt(&ctx.agent.config.settings,&prompt.text), &attachments::load(root,&prompt.images)?)?).await?;
                 }
                 Some(Control::Approval{id,decision,notification_id,reply})=>{
                     let answer=async{
@@ -1133,7 +1206,7 @@ async fn ollama(
     mut rx: mpsc::Receiver<Control>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), String> {
-    ctx.begin(prompt).await?;
+    ctx.begin(&prompt.to_string().into()).await?;
     let id = ctx.agent.id.clone();
     let (events, _) = access(&ctx.db, move |c| repository::history(c, &id)).await?;
     let mut messages = vec![];

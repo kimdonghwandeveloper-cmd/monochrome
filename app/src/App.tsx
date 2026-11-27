@@ -7,6 +7,7 @@ import DashboardPage from "./pages/DashboardPage";
 import IntegrationsPage from "./pages/IntegrationsPage";
 import NotificationsPage from "./pages/NotificationsPage";
 import UsagePage from "./pages/UsagePage";
+import TerminalPage from "./pages/TerminalPage";
 
 /** 사이드바와 현재 화면을 나란히 보여준다 */
 export default function App() {
@@ -17,6 +18,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/usage" element={<UsagePage />} />
+          <Route path="/terminal" element={<TerminalPage />} />
           <Route path="/integrations" element={<IntegrationsPage />} />
           <Route path="/agents/new" element={<AddAgentPage />} />
           <Route path="/notifications" element={<NotificationsPage />} />

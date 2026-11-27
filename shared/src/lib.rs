@@ -68,6 +68,14 @@ pub enum Request {
     DeleteAgent { agent_id: String },
     /// 지시 전송 또는 마지막 세션 재개
     SendPrompt { agent_id: String, prompt: String },
+    /// 출력 화면의 입력창에서 텍스트와 이미지를 함께 전송한다.
+    SendMessage {
+        agent_id: String,
+        prompt: String,
+        images: Vec<ImageInput>,
+    },
+    /// 마지막 세션의 최근 출력 200건과 저장 순서를 읽는다.
+    TerminalHistory { agent_id: String },
     /// 현재 턴 중지
     StopAgent { agent_id: String },
     /// 현재 턴을 중단하고 재개 가능한 일시정지 기록을 남긴다
@@ -179,6 +187,11 @@ pub enum ResponseBody {
     Task { task: Task },
     /// 최신 승인 대기열.
     Approvals { approvals: Vec<PendingApproval> },
+    /// 터미널 출력 복원.
+    Terminal {
+        entries: Vec<TerminalEntry>,
+        status: String,
+    },
     /// 삭제·중지·승인 응답
     Ok,
 }

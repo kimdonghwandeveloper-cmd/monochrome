@@ -318,3 +318,21 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 Consolas, "
 .approval-target { font-size: 12px; }
 .approval-target dt { color: var(--text-muted); margin-top: 8px; }
 .approval-target dd { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* 출력과 하단 작성창은 같은 에이전트 세션을 사용한다. */
+.terminal-agent-select { max-width: 420px; margin-bottom: 16px; }
+.agent-terminal { min-width: 0; }
+.terminal-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.terminal-toolbar label { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.terminal-toolbar input { width: auto; }
+.terminal-output { width: 100%; height: clamp(300px, 46vh, 650px); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; overflow: hidden; }
+.message-composer { margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; background: var(--bg-elevated); }
+.message-composer textarea { min-height: 100px; resize: vertical; }
+.composer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
+.composer-actions > span { flex: 1; min-width: 160px; font-size: 12px; }
+.composer-actions > button { margin-left: auto; }
+.composer-actions .upload-button { margin: 0; }
+.message-images { display: flex; gap: 12px; flex-wrap: wrap; }
+.message-images figure { width: 150px; margin: 12px 0 0; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); }
+.message-images img { width: 100%; height: 85px; object-fit: contain; }
+.message-images figcaption { font-size: 12px; overflow-wrap: anywhere; }

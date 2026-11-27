@@ -9,6 +9,17 @@ pub trait AgentAdapter: Send {
     fn initialize(&mut self) -> Vec<Value>;
     /// 지시를 프로토콜 메시지로 바꾼다
     fn message(&mut self, prompt: &str) -> Result<Vec<Value>, String>;
+    /// 이미지 미지원 어댑터는 입력을 누락시키지 않고 명시적으로 거부한다.
+    fn message_images(
+        &mut self,
+        prompt: &str,
+        images: &[ImageInput],
+    ) -> Result<Vec<Value>, String> {
+        if !images.is_empty() {
+            return Err("이 연결은 이미지 입력을 지원하지 않습니다".into());
+        }
+        self.message(prompt)
+    }
     /// 출력 한 줄을 공통 이벤트와 후속 프로토콜 메시지로 바꾼다
     fn receive(&mut self, value: &Value) -> Result<(Vec<AgentEventBody>, Vec<Value>), String>;
     /// 승인 요청에 대한 응답을 만든다
@@ -50,6 +61,21 @@ impl AgentAdapter for Claude {
     fn message(&mut self, prompt: &str) -> Result<Vec<Value>, String> {
         Ok(vec![
             json!({"type":"user","message":{"role":"user","content":prompt}}),
+        ])
+    }
+    /// Claude의 이미지 블록에 텍스트와 실제 이미지 바이트를 함께 전달한다.
+    fn message_images(
+        &mut self,
+        prompt: &str,
+        images: &[ImageInput],
+    ) -> Result<Vec<Value>, String> {
+        if images.is_empty() {
+            return self.message(prompt);
+        }
+        let mut content = vec![json!({"type":"text","text":prompt})];
+        content.extend(images.iter().map(|image| json!({"type":"image","source":{"type":"base64","media_type":image.mime,"data":image.data_base64}})));
+        Ok(vec![
+            json!({"type":"user","message":{"role":"user","content":content}}),
         ])
     }
     /// 세션·본문·도구·승인·한도를 공통 이벤트로 읽는다
@@ -191,6 +217,7 @@ pub struct Codex {
     turn: Option<String>,
     ready: bool,
     queued: Option<String>,
+    queued_images: Vec<ImageInput>,
 }
 impl Codex {
     /// 기존 스레드 id가 있으면 초기화 뒤 resume한다
@@ -204,6 +231,7 @@ impl Codex {
             turn: None,
             ready: false,
             queued: None,
+            queued_images: vec![],
         }
     }
     /// 응답을 구별할 수 있도록 번호를 붙인다
@@ -214,10 +242,9 @@ impl Codex {
     }
     /// 준비된 스레드에 새 턴을 시작한다
     fn turn_start(&mut self, prompt: &str) -> Value {
-        self.rpc(
-            "turn/start",
-            json!({"threadId":self.thread,"input":[{"type":"text","text":prompt}]}),
-        )
+        let mut input = vec![json!({"type":"text","text":prompt})];
+        input.extend(std::mem::take(&mut self.queued_images).iter().map(|image| json!({"type":"image","url":format!("data:{};base64,{}",image.mime,image.data_base64)})));
+        self.rpc("turn/start", json!({"threadId":self.thread,"input":input}))
     }
 }
 impl AgentAdapter for Codex {
@@ -233,6 +260,15 @@ impl AgentAdapter for Codex {
             self.queued = Some(prompt.into());
             Ok(vec![])
         }
+    }
+    /// 스레드 초기화 중인 이미지도 첫 턴까지 보존하고 다음 턴에는 재전송하지 않는다.
+    fn message_images(
+        &mut self,
+        prompt: &str,
+        images: &[ImageInput],
+    ) -> Result<Vec<Value>, String> {
+        self.queued_images = images.to_vec();
+        self.message(prompt)
     }
     /// RPC 응답·실행 알림·승인·한도를 처리한다
     fn receive(&mut self, v: &Value) -> Result<(Vec<AgentEventBody>, Vec<Value>), String> {

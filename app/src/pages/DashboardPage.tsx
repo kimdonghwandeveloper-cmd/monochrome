@@ -1,7 +1,7 @@
 ﻿import { useEffect, useState } from "react";
 import { useCallback } from "react";
 import { Link } from "react-router-dom";
-import Page, { Placeholder } from "../components/Page";
+import Page from "../components/Page";
 import AgentCard from "../components/AgentCard";
 import ActivityLog from "../components/ActivityLog";
 import TaskBoard from "../components/TaskBoard";
@@ -61,6 +61,5 @@ export default function DashboardPage() {
     </div>}
     {loaded && <TaskBoard agents={agents} agentStatuses={statuses} />}
     {loaded && <ActivityLog agents={agents} />}
-    <Placeholder phase="Phase 4">터미널(4-6)</Placeholder>
   </Page>;
 }
