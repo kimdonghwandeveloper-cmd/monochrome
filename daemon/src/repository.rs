@@ -327,6 +327,19 @@ pub fn last_images(conn: &Connection, id: &str) -> rusqlite::Result<Vec<StoredIm
     Ok(images)
 }
 
+/// 연결 삭제 전에 해당 에이전트의 모든 세션에서 참조한 첨부를 모은다.
+pub fn image_refs(conn: &Connection, id: &str) -> rusqlite::Result<Vec<StoredImage>> {
+    let events = conn.prepare("SELECT e.event_json FROM agent_events e JOIN sessions s ON s.id=e.session_id WHERE s.agent_id=?1 AND json_extract(e.event_json,'$.body.type')='attachments'")?
+        .query_map([id], |row| { let text: String = row.get(0)?; serde_json::from_str::<AgentEvent>(&text).map_err(json_error) })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(events
+        .into_iter()
+        .flat_map(|event| match event.body {
+            AgentEventBody::Attachments { images } => images,
+            _ => vec![],
+        })
+        .collect())
+}
+
 /// 표시 이력이 잘려도 DB의 실제 세션 상태와 일시정지 의도를 유지한다.
 pub fn terminal_status(conn: &Connection, id: &str) -> rusqlite::Result<String> {
     let row = conn.query_row("SELECT id,status FROM sessions WHERE agent_id=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1", [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).optional()?;

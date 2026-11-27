@@ -370,7 +370,7 @@ impl Manager {
             Request::DeleteAgent { agent_id } => {
                 let mut running = self.running.lock().await;
                 retire(&mut running, &agent_id).await?;
-                let icon = access(&self.db, move |c| {
+                let (icon, images) = access(&self.db, move |c| {
                     let tx = c.unchecked_transaction()?;
                     repository::get(&tx, &agent_id)?;
                     let icon = tx.query_row(
@@ -379,14 +379,16 @@ impl Manager {
                         |r| r.get::<_, Option<String>>(0),
                     )?;
                     tasks::unassign(&tx, &agent_id)?;
+                    let images = repository::image_refs(&tx, &agent_id)?;
                     tx.execute("DELETE FROM agents WHERE id=?1", [agent_id])?;
                     tx.commit()?;
-                    Ok(icon)
+                    Ok((icon, images))
                 })
                 .await?;
                 if let Some(path) = icon {
                     let _ = tokio::fs::remove_file(path).await;
                 }
+                attachments::remove(&self.root, &images);
                 self.changed();
                 Ok(ResponseBody::Ok)
             }

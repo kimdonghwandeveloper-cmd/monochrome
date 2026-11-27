@@ -23,4 +23,7 @@ test('지원 연결과 이미지 형식·개수·합계 제한',()=>{
  assert.ok(imageSelectionError([],Array(4).fill({type:'image/png',size:100})));
  assert.ok(imageSelectionError([],[{type:'image/png',size:3*1024*1024}]));
  assert.ok(imageSelectionError([],Array(3).fill({type:'image/png',size:2*1024*1024})));
+ const encoded = Buffer.alloc(2*1024*1024).toString('base64');
+ assert.equal(imageSelectionError([{data_base64:encoded}],[{type:'image/png',size:2*1024*1024}]),null);
+ assert.equal(describeTerminal({type:'tool',name:'token_usage',detail:'usage json'}),'');
 });

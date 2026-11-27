@@ -1,6 +1,7 @@
 //! 이미지 입력 검증·보관과 CLI 메시지 구성. 모든 파일은 데몬 데이터 폴더 아래에 둔다.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use monochrome_shared::*;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// 기존 지시와 같은 실행 통로를 사용하는 텍스트·이미지 묶음.
@@ -89,12 +90,20 @@ pub fn remove(root: &Path, images: &[StoredImage]) {
 
 /// 저장된 이미지를 검증해 CLI 전송용 base64로 읽는다.
 pub fn load(root: &Path, images: &[StoredImage]) -> Result<Vec<ImageInput>, String> {
+    if images.len() > 3 {
+        return Err("첨부 이미지 개수가 잘못되었습니다".into());
+    }
+    let mut total = 0;
     images
         .iter()
         .map(|image| {
-            let bytes = std::fs::read(path(root, image)?)
+            let mut bytes = vec![];
+            std::fs::File::open(path(root, image)?)
+                .and_then(|file| file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes))
                 .map_err(|_| "첨부 이미지를 읽을 수 없습니다. 다시 첨부해주세요")?;
+            total += bytes.len();
             if bytes.len() > 2 * 1024 * 1024
+                || total > 4 * 1024 * 1024
                 || crate::repository::icon_format(&bytes) != Some(image.mime.as_str())
             {
                 return Err("저장된 이미지 형식이 변경되었습니다".into());
@@ -146,5 +155,54 @@ mod tests {
         let mut bad = saved[0].clone();
         bad.id = "../outside".into();
         assert!(path(&root, &bad).is_err());
+    }
+
+    /// 연결 삭제는 해당 에이전트의 첨부만 지우고 다른 연결의 이미지를 유지한다.
+    #[tokio::test]
+    async fn agent_deletion_removes_its_attachments_only() {
+        let root = crate::test_support::temp_dir("attachment-deletion");
+        let conn = crate::db::open(&root.join("test.db")).unwrap();
+        let config = AgentConfig {
+            kind: AgentKind::Claude,
+            name: "첨부 검증".into(),
+            settings: AgentSettings {
+                cwd: root.display().to_string(),
+                ..Default::default()
+            },
+            command: vec![],
+        };
+        let mut saved = vec![];
+        for id in ["one", "two"] {
+            let agent = crate::repository::save(&conn, id, &config, true).unwrap();
+            let session = crate::repository::session(&conn, &agent).unwrap().0;
+            let images = store(&root, vec![image()]).unwrap();
+            crate::repository::record(
+                &conn,
+                &AgentEvent {
+                    agent_id: id.into(),
+                    session_id: session,
+                    at_ms: 1,
+                    body: AgentEventBody::Attachments {
+                        images: images.clone(),
+                    },
+                },
+            )
+            .unwrap();
+            saved.push(images);
+        }
+        let (_shutdown, rx) = tokio::sync::watch::channel(false);
+        let manager = crate::agents::Manager::new(
+            std::sync::Arc::new(std::sync::Mutex::new(conn)),
+            root.clone(),
+            rx,
+        );
+        manager
+            .request(Request::DeleteAgent {
+                agent_id: "one".into(),
+            })
+            .await
+            .unwrap();
+        assert!(load(&root, &saved[0]).is_err());
+        assert_eq!(load(&root, &saved[1]).unwrap(), vec![image()]);
     }
 }

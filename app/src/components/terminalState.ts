@@ -20,7 +20,7 @@ export function describeTerminal(body: AgentEventBody): string {
   switch (body.type) {
     case "message": return `${body.role === "user" ? "나" : "에이전트"}: ${body.text}`;
     case "attachments": return `첨부 이미지: ${body.images.map((image) => image.name).join(", ")}`;
-    case "tool": return `도구 · ${body.name}\n${body.detail}`;
+    case "tool": return body.name === "token_usage" ? "" : `도구 · ${body.name}\n${body.detail}`;
     case "approval": return `승인 대기 · ${body.tool}\n${body.input_json}`;
     case "approval_resolved": return `승인 응답 · ${body.allow ? "허용" : "거부"}`;
     case "paused": return "일시정지 · 재개 대기";
@@ -48,6 +48,6 @@ export function imageSelectionError(current: ImageInput[], files: File[]): strin
   if (current.length + files.length > 3) return "이미지는 최대 3개까지 첨부할 수 있습니다.";
   if (files.some((file) => !["image/png", "image/jpeg", "image/webp"].includes(file.type))) return "PNG·JPEG·WebP 이미지를 선택하세요.";
   if (files.some((file) => file.size > 2 * 1024 * 1024 || file.size === 0)) return "이미지는 개당 2 MiB 이하여야 합니다.";
-  if (current.reduce((size, image) => size + Math.floor(image.data_base64.length * 3 / 4), 0) + files.reduce((size, file) => size + file.size, 0) > 4 * 1024 * 1024) return "첨부 이미지 합계는 4 MiB 이하여야 합니다.";
+  if (current.reduce((size, image) => size + Math.floor(image.data_base64.length * 3 / 4) - (image.data_base64.endsWith("==") ? 2 : image.data_base64.endsWith("=") ? 1 : 0), 0) + files.reduce((size, file) => size + file.size, 0) > 4 * 1024 * 1024) return "첨부 이미지 합계는 4 MiB 이하여야 합니다.";
   return null;
 }
