@@ -84,6 +84,11 @@ export function highestUsage(windows: UsageWindow[], now: number): UsageWindow |
     );
 }
 
+/** 턴을 처리하는 중(시작·실행·승인 대기)이라 새 지시를 받을 수 없는 상태인지 확인한다. */
+export function isBusyStatus(status: string | null | undefined): boolean {
+  return status === "starting" || status === "running" || status === "waiting";
+}
+
 /** CLI 내부 상태를 카드에 표시할 한국어로 바꾼다. */
 export function statusLabel(status: string): string {
   const labels: Record<string, string> = {

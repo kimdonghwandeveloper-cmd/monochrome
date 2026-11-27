@@ -1,8 +1,8 @@
-﻿import { useEffect, useState } from "react";
-import { useCallback } from "react";
+﻿import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import Page from "../components/Page";
 import AgentCard from "../components/AgentCard";
+import { isBusyStatus } from "../components/agentCardState";
 import ActivityLog from "../components/ActivityLog";
 import TaskBoard from "../components/TaskBoard";
 import ApprovalQueue from "../components/ApprovalQueue";
@@ -22,7 +22,7 @@ export default function DashboardPage() {
   const trackStatus = useCallback((id: string, status: string | null) => {
     setStatuses((old) => (old[id] === status ? old : { ...old, [id]: status }));
   }, []);
-  const active = agents.filter((agent) => ["starting", "running", "waiting"].includes(statuses[agent.id] ?? ""));
+  const active = agents.filter((agent) => isBusyStatus(statuses[agent.id]));
   /** 현재 실행 중인 카드만 일시정지하고 일부 실패도 이름과 함께 보고한다. */
   async function pauseAll() {
     setPausing(true);

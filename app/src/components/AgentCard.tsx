@@ -56,13 +56,16 @@ export default function AgentCard({
     };
   }, [agent.id, connection.status]);
   const connected = connection.status === "connected";
+  // 연결돼 있고 기록을 오류 없이 읽었을 때만 카드의 상태를 실제 값으로 믿는다.
+  const live = connected && loaded && !error;
+  const approvalCount = Object.keys(state.approvals).length;
   const usage = highestUsage(state.usage, now);
   const unavailable =
     agent.config.kind === "custom" || (agent.config.kind === "codex" && agent.config.settings.codex_exec);
   const label = !connected ? "연결 끊김" : error ? "조회 실패" : !loaded ? "불러오는 중" : statusLabel(state.status);
   useEffect(() => {
-    onStatus?.(agent.id, connected && loaded && !error ? state.status : null);
-  }, [agent.id, connected, loaded, error, state.status, onStatus]);
+    onStatus?.(agent.id, live ? state.status : null);
+  }, [agent.id, live, state.status, onStatus]);
   return (
     <article className="card agent-card" id={`agent-${agent.id}`} aria-label={`${agent.config.name} 상태`}>
       <div className="agent-card-header">
@@ -79,9 +82,7 @@ export default function AgentCard({
             <p className="muted">{agent.config.settings.role || "역할 미지정"}</p>
           </div>
         </div>
-        <span className={`tag agent-status ${connected && loaded && !error ? `status-${state.status}` : ""}`}>
-          {label}
-        </span>
+        <span className={`tag agent-status ${live ? `status-${state.status}` : ""}`}>{label}</span>
       </div>
       {error ? (
         <p className="error" role="alert">
@@ -132,12 +133,12 @@ export default function AgentCard({
           <p className="muted">사용량 확인 전</p>
         )}
       </div>
-      {Object.keys(state.approvals).length > 0 && (
+      {approvalCount > 0 && (
         <p>
-          <a href="#approval-queue">승인 대기열에서 처리 · {Object.keys(state.approvals).length}건</a>
+          <a href="#approval-queue">승인 대기열에서 처리 · {approvalCount}건</a>
         </p>
       )}
-      <AgentExecutionControls agent={agent} status={state.status} ready={connected && loaded && !error} />
+      <AgentExecutionControls agent={agent} status={state.status} ready={live} />
       <Link to={`/terminal?agent=${encodeURIComponent(agent.id)}`}>터미널 열기</Link>
     </article>
   );

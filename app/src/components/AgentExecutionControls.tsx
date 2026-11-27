@@ -2,6 +2,7 @@ import { useState } from "react";
 import { daemon } from "../daemon";
 import type { Agent } from "../shared/Agent";
 import type { Request } from "../shared/Request";
+import { isBusyStatus } from "./agentCardState";
 
 /** 실제 실행 상태에 맞춰 지시·일시정지·재개·중지 요청을 보낸다. */
 export default function AgentExecutionControls({
@@ -17,7 +18,7 @@ export default function AgentExecutionControls({
   const [prompt, setPrompt] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const busy = ["starting", "running", "waiting"].includes(status);
+  const busy = isBusyStatus(status);
   const paused = status === "paused";
   const disabled = !ready || pending;
   /** 응답을 기다리는 동안 중복 클릭을 막고 거부 사유와 입력을 보존한다. */

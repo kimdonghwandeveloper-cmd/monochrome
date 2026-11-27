@@ -6,6 +6,7 @@ import type { Request } from "../shared/Request";
 import type { Task } from "../shared/Task";
 import type { TaskInput } from "../shared/TaskInput";
 import TaskForm from "./TaskForm";
+import { isBusyStatus } from "./agentCardState";
 import { blankTask, parseTaskDrag, taskEditable, taskRunnable, TASK_COLUMNS, TASK_MIME } from "./taskBoardState";
 
 /** 작업을 등록·배정·실행하고 단계별 보드와 드래그·키보드 대안을 제공한다. */
@@ -212,9 +213,10 @@ export default function TaskBoard({
                 const editable = ready && taskEditable(task);
                 const agent = agents.find((item) => item.id === task.input.assigned_agent_id);
                 const agentStatus = agent ? agentStatuses[agent.id] : null;
+                // 담당의 상태를 모르거나, 실행 중이거나, 담당의 다른 작업이 실행·일시정지 중이면 실행을 막는다.
                 const agentBusy =
                   !agentStatus ||
-                  ["starting", "running", "waiting"].includes(agentStatus) ||
+                  isBusyStatus(agentStatus) ||
                   tasks.some(
                     (item) =>
                       item.id !== task.id && item.input.assigned_agent_id === agent?.id && item.execution !== "idle",

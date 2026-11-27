@@ -185,9 +185,13 @@ export function activityRow(entry: ActivityEntry): ActivityRow {
   }
 }
 
-/** 오류 필터에는 명시적 오류와 실패한 셸·파일 작업을 함께 포함한다. */
-export function matchesActivity(entry: ActivityEntry, filter: ActivityFilter, agentId: string): boolean {
+/** 이미 만든 활동 행으로 필터를 판정한다. 오류 필터에는 명시적 오류와 실패한 셸·파일 작업을 함께 포함한다. */
+export function matchesRow(entry: ActivityEntry, row: ActivityRow, filter: ActivityFilter, agentId: string): boolean {
   if (agentId && entry.event.agent_id !== agentId) return false;
-  const row = activityRow(entry);
   return filter === "all" || (filter === "error" ? row.failed : row.category === filter);
+}
+
+/** 항목 하나가 선택한 종류·에이전트 필터에 맞는지 확인한다. */
+export function matchesActivity(entry: ActivityEntry, filter: ActivityFilter, agentId: string): boolean {
+  return matchesRow(entry, activityRow(entry), filter, agentId);
 }

@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { daemon, useConnectionState } from "../daemon";
 import type { Agent } from "../shared/Agent";
 import type { ActivityEntry } from "../shared/ActivityEntry";
-import { ACTIVITY_LIMIT, activityRow, liveActivity, matchesActivity, mergeActivities } from "./activityLogState";
+import { ACTIVITY_LIMIT, activityRow, liveActivity, matchesRow, mergeActivities } from "./activityLogState";
 import type { ActivityFilter } from "./activityLogState";
 
 /** 여러 세션의 최근 활동을 읽고 파일·셸·오류 필터와 실시간 갱신을 제공한다. */
@@ -59,7 +59,10 @@ export default function ActivityLog({ agents }: { agents: Agent[] }) {
     };
   }, [connection.status, revision]);
   const selectedAgent = agents.some((agent) => agent.id === agentId) ? agentId : "";
-  const visible = entries.filter((entry) => matchesActivity(entry, filter, selectedAgent));
+  // 행 변환은 도구 JSON을 해석하므로 항목이 바뀔 때만 한 번 계산해 필터와 표시에 함께 쓴다.
+  const rows = useMemo(() => entries.map((entry) => ({ entry, row: activityRow(entry) })), [entries]);
+  const visible = rows.filter(({ entry, row }) => matchesRow(entry, row, filter, selectedAgent));
+  const agentNames = useMemo(() => new Map(agents.map((agent) => [agent.id, agent.config.name])), [agents]);
   return (
     <section className="card activity-log" aria-labelledby="activity-title">
       <div className="activity-heading">
@@ -119,20 +122,17 @@ export default function ActivityLog({ agents }: { agents: Agent[] }) {
         {visible.length}건 표시 / 최근 {entries.length}건
       </p>
       <div className="activity-list" aria-label="활동 기록">
-        {visible.map((entry) => {
-          const row = activityRow(entry);
-          const agent = agents.find((item) => item.id === entry.event.agent_id);
+        {visible.map(({ entry, row }) => {
+          const at = new Date(entry.event.at_ms);
+          const agentName = agentNames.get(entry.event.agent_id) ?? entry.event.agent_id;
           return (
             <details className={`activity-entry${row.failed ? " activity-failed" : ""}`} key={entry.id}>
               <summary>
-                <time
-                  dateTime={new Date(entry.event.at_ms).toISOString()}
-                  title={new Date(entry.event.at_ms).toLocaleString()}
-                >
-                  {new Date(entry.event.at_ms).toLocaleTimeString()}
+                <time dateTime={at.toISOString()} title={at.toLocaleString()}>
+                  {at.toLocaleTimeString()}
                 </time>
-                <span className="activity-agent" title={agent?.config.name ?? entry.event.agent_id}>
-                  {agent?.config.name ?? entry.event.agent_id}
+                <span className="activity-agent" title={agentName}>
+                  {agentName}
                 </span>
                 <span className={`tag activity-${row.category}`}>{row.phase}</span>
                 <span className="activity-title">{row.title}</span>

@@ -48,6 +48,21 @@ export function terminalLine(entry: TerminalEntry): string {
   return `[${new Date(entry.event.at_ms).toLocaleTimeString()}] ${raw.slice(0, 16_384)}${raw.length > 16_384 ? "\n[긴 출력 일부 생략]" : ""}\n\n`;
 }
 
+/** 한 메시지에 첨부할 수 있는 이미지 수 (데몬의 제한과 같다) */
+const MAX_IMAGES = 3;
+/** 이미지 한 개의 최대 크기 (2 MiB) */
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+/** 첨부 이미지 전체의 최대 크기 (4 MiB) */
+const MAX_TOTAL_BYTES = 4 * 1024 * 1024;
+/** 첨부할 수 있는 이미지 형식 */
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+
+/** base64 문자열 길이와 끝의 패딩(=) 수로 원본 바이트 수를 계산한다. */
+function base64Bytes(data: string): number {
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  return Math.floor((data.length * 3) / 4) - padding;
+}
+
 /** 현재 이미지 입력을 실제로 전달할 수 있는 연결만 허용한다. */
 export function supportsImages(agent: Agent): boolean {
   return agent.config.kind === "claude" || (agent.config.kind === "codex" && !agent.config.settings.codex_exec);
@@ -55,22 +70,13 @@ export function supportsImages(agent: Agent): boolean {
 
 /** 파일 선택과 붙여넣기 모두 같은 개수·용량 제한을 적용한다. */
 export function imageSelectionError(current: ImageInput[], files: File[]): string | null {
-  if (current.length + files.length > 3) return "이미지는 최대 3개까지 첨부할 수 있습니다.";
-  if (files.some((file) => !["image/png", "image/jpeg", "image/webp"].includes(file.type)))
-    return "PNG·JPEG·WebP 이미지를 선택하세요.";
-  if (files.some((file) => file.size > 2 * 1024 * 1024 || file.size === 0))
+  if (current.length + files.length > MAX_IMAGES) return "이미지는 최대 3개까지 첨부할 수 있습니다.";
+  if (files.some((file) => !IMAGE_TYPES.includes(file.type))) return "PNG·JPEG·WebP 이미지를 선택하세요.";
+  if (files.some((file) => file.size > MAX_IMAGE_BYTES || file.size === 0))
     return "이미지는 개당 2 MiB 이하여야 합니다.";
-  if (
-    current.reduce(
-      (size, image) =>
-        size +
-        Math.floor((image.data_base64.length * 3) / 4) -
-        (image.data_base64.endsWith("==") ? 2 : image.data_base64.endsWith("=") ? 1 : 0),
-      0,
-    ) +
-      files.reduce((size, file) => size + file.size, 0) >
-    4 * 1024 * 1024
-  )
-    return "첨부 이미지 합계는 4 MiB 이하여야 합니다.";
+  // 이미 첨부한 이미지(base64)와 새로 고른 파일의 크기를 합쳐 전체 한도를 확인한다.
+  const attached = current.reduce((size, image) => size + base64Bytes(image.data_base64), 0);
+  const added = files.reduce((size, file) => size + file.size, 0);
+  if (attached + added > MAX_TOTAL_BYTES) return "첨부 이미지 합계는 4 MiB 이하여야 합니다.";
   return null;
 }

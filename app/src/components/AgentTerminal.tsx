@@ -8,7 +8,7 @@ import type { MessageDraft } from "./MessageComposer";
 import AgentExecutionControls from "./AgentExecutionControls";
 import ApprovalQueue from "./ApprovalQueue";
 import { mergeTerminal } from "./terminalState";
-import { statusLabel } from "./agentCardState";
+import { isBusyStatus, statusLabel } from "./agentCardState";
 
 /** 한 에이전트의 실행 이력·상태·승인과 하단 메시지 입력을 연결한다. */
 export default function AgentTerminal({
@@ -106,7 +106,7 @@ export default function AgentTerminal({
         draft={draft}
         onChange={onDraft}
         ready={ready}
-        busy={["starting", "running", "waiting"].includes(status)}
+        busy={isBusyStatus(status)}
         onSend={async (draft) => {
           await daemon.request({
             method: "send_message",
