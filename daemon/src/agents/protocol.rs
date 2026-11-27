@@ -46,10 +46,7 @@ pub struct Claude {
 impl Claude {
     /// 빈 승인 목록으로 어댑터를 만든다
     pub fn new() -> Self {
-        Self {
-            pending: HashMap::new(),
-            session: None,
-        }
+        Self::default()
     }
 }
 impl AgentAdapter for Claude {
@@ -73,7 +70,12 @@ impl AgentAdapter for Claude {
             return self.message(prompt);
         }
         let mut content = vec![json!({"type":"text","text":prompt})];
-        content.extend(images.iter().map(|image| json!({"type":"image","source":{"type":"base64","media_type":image.mime,"data":image.data_base64}})));
+        content.extend(images.iter().map(|image| {
+            json!({
+                "type": "image",
+                "source": {"type": "base64", "media_type": image.mime, "data": image.data_base64},
+            })
+        }));
         Ok(vec![
             json!({"type":"user","message":{"role":"user","content":content}}),
         ])
@@ -243,14 +245,21 @@ impl Codex {
     /// 준비된 스레드에 새 턴을 시작한다
     fn turn_start(&mut self, prompt: &str) -> Value {
         let mut input = vec![json!({"type":"text","text":prompt})];
-        input.extend(std::mem::take(&mut self.queued_images).iter().map(|image| json!({"type":"image","url":format!("data:{};base64,{}",image.mime,image.data_base64)})));
+        // 보관한 이미지는 이번 턴에만 붙이고 비운다 (다음 턴에 다시 보내지 않는다).
+        input.extend(std::mem::take(&mut self.queued_images).iter().map(|image| {
+            json!({
+                "type": "image",
+                "url": format!("data:{};base64,{}", image.mime, image.data_base64),
+            })
+        }));
         self.rpc("turn/start", json!({"threadId":self.thread,"input":input}))
     }
 }
 impl AgentAdapter for Codex {
     /// 서버 기능 협상 요청을 보낸다
     fn initialize(&mut self) -> Vec<Value> {
-        vec![self.rpc("initialize",json!({"clientInfo":{"name":"monochrome","title":"Monochrome","version":crate::VERSION}}))]
+        let client = json!({"name":"monochrome","title":"Monochrome","version":crate::VERSION});
+        vec![self.rpc("initialize", json!({"clientInfo": client}))]
     }
     /// 스레드 준비 전 지시는 보관하고 준비 뒤 실행한다
     fn message(&mut self, prompt: &str) -> Result<Vec<Value>, String> {
@@ -357,7 +366,18 @@ impl AgentAdapter for Codex {
                 match method.as_str() {
                     "initialize" => {
                         send.push(json!({"method":"initialized"}));
-                        let mut params = json!({"cwd":self.settings.cwd,"approvalPolicy":if self.settings.permission==PermissionMode::ReadOnly{"on-request"}else{"untrusted"},"sandbox":self.settings.sandbox,"config":{"shell_environment_policy":{"set":{"PYTHONIOENCODING":"utf-8"}}}});
+                        let approval_policy =
+                            if self.settings.permission == PermissionMode::ReadOnly {
+                                "on-request"
+                            } else {
+                                "untrusted"
+                            };
+                        let mut params = json!({
+                            "cwd": self.settings.cwd,
+                            "approvalPolicy": approval_policy,
+                            "sandbox": self.settings.sandbox,
+                            "config": {"shell_environment_policy": {"set": {"PYTHONIOENCODING": "utf-8"}}},
+                        });
                         if !self.settings.model.is_empty() {
                             params["model"] = json!(self.settings.model);
                         }
@@ -409,21 +429,13 @@ impl AgentAdapter for Codex {
             .pending
             .get(id)
             .ok_or("이미 처리되었거나 없는 승인 요청입니다")?;
+        let params = &request["params"];
+        // 일부 요청은 거부(decline) 없이 취소(cancel)만 제공한다. 그때는 거부를 취소로 보낸다.
         let cancel = decision == ApprovalDecision::Deny
-            && request["params"]["availableDecisions"]
-                .as_array()
-                .is_some_and(|choices| {
-                    !choices.iter().any(|item| item == "decline")
-                        && choices.iter().any(|item| item == "cancel")
-                });
+            && codex_offers(params, "decline") == Some(false)
+            && codex_offers(params, "cancel") == Some(true);
         if decision == ApprovalDecision::AllowSession
-            && request["params"]
-                .get("availableDecisions")
-                .is_some_and(|choices| {
-                    !choices
-                        .as_array()
-                        .is_some_and(|items| items.iter().any(|item| item == "acceptForSession"))
-                })
+            && codex_offers(params, "acceptForSession") == Some(false)
         {
             return Err("CLI가 이 요청의 세션 승인을 제공하지 않습니다".into());
         }
@@ -508,6 +520,17 @@ impl AgentAdapter for CodexExec {
 /// JSON 문자열을 표시용 문자열로 읽는다
 fn text(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
+}
+
+/// Codex 승인 요청이 선택지(availableDecisions)를 명시했을 때 해당 결정의 제공 여부를 읽는다.
+/// 선택지를 보내지 않은 요청은 None이며, 호출자는 이를 "제한 없음"으로 다룬다.
+pub fn codex_offers(params: &Value, decision: &str) -> Option<bool> {
+    let choices = params.get("availableDecisions")?;
+    Some(
+        choices
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item == decision)),
+    )
 }
 
 /// 지정한 Claude 도구를 현재 프로세스 세션에서만 허용하는 규칙을 만든다.

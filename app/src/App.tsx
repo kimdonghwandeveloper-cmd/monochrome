@@ -19,7 +19,14 @@ export default function App() {
         <Routes>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/usage" element={<UsagePage />} />
-          <Route path="/terminal" element={<Suspense fallback={<p>터미널 화면을 불러오는 중…</p>}><TerminalPage /></Suspense>} />
+          <Route
+            path="/terminal"
+            element={
+              <Suspense fallback={<p>터미널 화면을 불러오는 중…</p>}>
+                <TerminalPage />
+              </Suspense>
+            }
+          />
           <Route path="/integrations" element={<IntegrationsPage />} />
           <Route path="/agents/new" element={<AddAgentPage />} />
           <Route path="/notifications" element={<NotificationsPage />} />

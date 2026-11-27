@@ -16,13 +16,14 @@ pub fn find_cli(name: &str) -> Option<PathBuf> {
 
 /// 주어진 경로 목록에서 실행 파일을 우선순위대로 찾는다
 fn find_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
-    let suffixes = if cfg!(windows) {
-        vec![".exe", ".cmd"]
+    // 확장자를 바깥 반복으로 두어, PATH 뒤쪽의 exe가 앞쪽의 cmd보다 먼저 선택되게 한다.
+    let suffixes: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd"]
     } else {
-        vec![""]
+        &[""]
     };
     suffixes
-        .into_iter()
+        .iter()
         .flat_map(|ext| dirs.iter().map(move |dir| dir.join(format!("{name}{ext}"))))
         .find(|path| path.is_file())
 }
@@ -118,12 +119,13 @@ pub async fn detect_cli(kind: AgentKind) -> Detection {
         .ok()
         .filter(|(ok, _)| *ok)
         .map(|(_, s)| s.trim().to_string());
-    let args = if kind == AgentKind::Claude {
-        vec!["auth", "status"]
+    // 로그인 확인 명령과, 로그인이 안 됐을 때 안내할 명령 (CLI마다 다르다)
+    let (status_args, login_hint): (&[&str], &str) = if kind == AgentKind::Claude {
+        (&["auth", "status"], "auth login")
     } else {
-        vec!["login", "status"]
+        (&["login", "status"], "login")
     };
-    match probe(&path, &args).await {
+    match probe(&path, status_args).await {
         Ok((success, text)) => {
             result.logged_in = success
                 && (kind != AgentKind::Claude
@@ -133,14 +135,7 @@ pub async fn detect_cli(kind: AgentKind) -> Detection {
             result.detail = if result.logged_in {
                 "설치와 로그인이 확인되었습니다".into()
             } else {
-                format!(
-                    "공식 터미널에서 `{name} {}`을 실행하세요",
-                    if kind == AgentKind::Claude {
-                        "auth login"
-                    } else {
-                        "login"
-                    }
-                )
+                format!("공식 터미널에서 `{name} {login_hint}`을 실행하세요")
             };
         }
         Err(e) => result.detail = e,

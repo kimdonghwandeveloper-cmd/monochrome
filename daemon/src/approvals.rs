@@ -3,6 +3,7 @@ use crate::repository;
 use monochrome_shared::*;
 use rusqlite::{Connection, params};
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// 현재 설정과 요청이 지원하는 세션 승인 범위만 화면에 제공한다.
 pub fn session_scope(agent: &Agent, tool: &str, input: &str) -> Option<String> {
@@ -15,11 +16,8 @@ pub fn session_scope(agent: &Agent, tool: &str, input: &str) -> Option<String> {
         )),
         AgentKind::Codex if !agent.config.settings.codex_exec => {
             let value: Value = serde_json::from_str(input).ok()?;
-            if value.get("availableDecisions").is_some_and(|choices| {
-                !choices
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|item| item == "acceptForSession"))
-            }) {
+            // CLI가 선택지를 명시했는데 세션 승인이 없으면 반복 승인을 노출하지 않는다.
+            if crate::agents::protocol::codex_offers(&value, "acceptForSession") == Some(false) {
                 return None;
             }
             match tool {
@@ -34,14 +32,36 @@ pub fn session_scope(agent: &Agent, tool: &str, input: &str) -> Option<String> {
 
 /// 종료·일시정지·이미 응답한 요청을 제외하고 모든 에이전트의 승인 목록을 읽는다.
 pub fn pending(conn: &Connection) -> rusqlite::Result<Vec<PendingApproval>> {
-    let mut approvals = conn.prepare("SELECT n.id,n.agent_id,n.session_id,json_extract(n.payload_json,'$.request_id'),n.title,n.body,n.created_at FROM notifications n JOIN sessions s ON s.id=n.session_id WHERE n.kind='approval' AND n.resolved_at IS NULL AND s.status='waiting' ORDER BY n.id")?
-        .query_map([], |row| Ok(PendingApproval {
-            id: row.get(0)?, agent_id: row.get(1)?, session_id: row.get(2)?, request_id: row.get(3)?,
-            tool: row.get(4)?, input_json: row.get(5)?, created_at_ms: row.get(6)?, session_scope: None,
-        }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut approvals = conn
+        .prepare(
+            "SELECT n.id,n.agent_id,n.session_id,json_extract(n.payload_json,'$.request_id'),\
+             n.title,n.body,n.created_at \
+             FROM notifications n JOIN sessions s ON s.id=n.session_id \
+             WHERE n.kind='approval' AND n.resolved_at IS NULL AND s.status='waiting' \
+             ORDER BY n.id",
+        )?
+        .query_map([], |row| {
+            Ok(PendingApproval {
+                id: row.get(0)?,
+                agent_id: row.get(1)?,
+                session_id: row.get(2)?,
+                request_id: row.get(3)?,
+                tool: row.get(4)?,
+                input_json: row.get(5)?,
+                created_at_ms: row.get(6)?,
+                session_scope: None,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // 에이전트 조회는 아이콘 파일까지 읽으므로, 같은 에이전트의 요청이 여러 건이어도 한 번만 읽는다.
+    let mut agents: HashMap<String, Agent> = HashMap::new();
     for approval in &mut approvals {
-        let agent = repository::get(conn, &approval.agent_id)?;
-        approval.session_scope = session_scope(&agent, &approval.tool, &approval.input_json);
+        if !agents.contains_key(&approval.agent_id) {
+            let agent = repository::get(conn, &approval.agent_id)?;
+            agents.insert(approval.agent_id.clone(), agent);
+        }
+        let agent = &agents[&approval.agent_id];
+        approval.session_scope = session_scope(agent, &approval.tool, &approval.input_json);
     }
     Ok(approvals)
 }

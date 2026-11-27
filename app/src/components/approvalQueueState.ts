@@ -8,7 +8,11 @@ export function orderApprovals(items: PendingApproval[]): PendingApproval[] {
 /** 요청을 코드로 해석하지 않고 사람이 읽을 JSON 텍스트로 표시한다. */
 export function approvalInput(raw: string): { text: string; truncated: boolean } {
   let text = raw;
-  try { text = JSON.stringify(JSON.parse(raw), null, 2); } catch { /* CLI의 비 JSON 입력도 원문으로 표시한다. */ }
+  try {
+    text = JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    /* CLI의 비 JSON 입력도 원문으로 표시한다. */
+  }
   const limit = 65_536;
   return { text: text.slice(0, limit), truncated: text.length > limit };
 }
@@ -25,7 +29,12 @@ export function approvalSummary(raw: string): [string, string][] {
   try {
     const input = JSON.parse(raw);
     if (!input || typeof input !== "object" || Array.isArray(input)) return [];
-    return [["명령", input.command], ["대상 경로", input.file_path ?? input.path ?? input.grantRoot], ["요청 사유", input.reason]]
-      .filter((entry): entry is [string, string] => typeof entry[1] === "string" && !!entry[1].trim());
-  } catch { return []; }
+    return [
+      ["명령", input.command],
+      ["대상 경로", input.file_path ?? input.path ?? input.grantRoot],
+      ["요청 사유", input.reason],
+    ].filter((entry): entry is [string, string] => typeof entry[1] === "string" && !!entry[1].trim());
+  } catch {
+    return [];
+  }
 }

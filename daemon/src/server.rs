@@ -137,9 +137,19 @@ async fn serve_socket(mut socket: WebSocket, state: Arc<AppState>) {
         tokio::select! {
             event = events.recv() => {
                 match event {
-                    Ok(event) => if send(&mut socket, &ServerMessage::Event { event }).await.is_err() { break; },
+                    Ok(event) => {
+                        if send(&mut socket, &ServerMessage::Event { event }).await.is_err() {
+                            break;
+                        }
+                    }
+                    // 화면이 느려 이벤트를 놓쳤다. 연결은 유지하고 기록을 다시 읽도록 알린다.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        let _ = send(&mut socket, &ServerMessage::Error { id: None, code: ErrorCode::Internal, message: "이벤트 수신이 지연되었습니다. 세션 기록을 다시 불러오세요".into() }).await;
+                        let lagged = ServerMessage::Error {
+                            id: None,
+                            code: ErrorCode::Internal,
+                            message: "이벤트 수신이 지연되었습니다. 세션 기록을 다시 불러오세요".into(),
+                        };
+                        let _ = send(&mut socket, &lagged).await;
                     }
                     Err(_) => break,
                 }
@@ -189,7 +199,7 @@ async fn handle_request(state: &AppState, message: ClientMessage) -> ServerMessa
     let body = match message.request {
         Request::Ping => Ok(ResponseBody::Pong),
         Request::DaemonInfo => Ok(ResponseBody::DaemonInfo(state.info.clone())),
-        Request::ListAgents => with_db(state, db::list_agents)
+        Request::ListAgents => crate::repository::access(&state.db, db::list_agents)
             .await
             .map(|agents| ResponseBody::Agents { agents }),
         request => state.agents.request(request).await,
@@ -205,23 +215,6 @@ async fn handle_request(state: &AppState, message: ClientMessage) -> ServerMessa
             }
         }
     }
-}
-
-/// 데이터베이스 작업을 비동기 작업을 막지 않도록 별도 스레드에서 실행한다
-async fn with_db<T, F>(state: &AppState, work: F) -> Result<T, String>
-where
-    T: Send + 'static,
-    F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
-{
-    let db = state.db.clone();
-    tokio::task::spawn_blocking(move || {
-        let conn = db
-            .lock()
-            .map_err(|_| "데이터베이스 잠금 실패".to_string())?;
-        work(&conn).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

@@ -4,6 +4,15 @@ use monochrome_shared::*;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+/// 한 지시에 첨부할 수 있는 이미지 수
+const MAX_IMAGES: usize = 3;
+/// 이미지 한 개의 최대 크기 (2 MiB)
+const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+/// 한 지시에 첨부한 이미지 전체의 최대 크기 (4 MiB)
+const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+/// 2 MiB를 base64로 적었을 때의 길이 상한. 디코딩 전에 지나치게 큰 입력을 걸러낸다.
+const MAX_IMAGE_BASE64_LEN: usize = 2_800_000;
+
 /// 기존 지시와 같은 실행 통로를 사용하는 텍스트·이미지 묶음.
 #[derive(Clone)]
 pub struct AgentPrompt {
@@ -22,20 +31,23 @@ impl From<String> for AgentPrompt {
 
 /// 입력을 먼저 모두 검증한 뒤 서버가 만든 불투명 id로만 파일을 저장한다.
 pub fn store(root: &Path, input: Vec<ImageInput>) -> Result<Vec<StoredImage>, String> {
-    if input.len() > 3 {
+    if input.len() > MAX_IMAGES {
         return Err("이미지는 최대 3개까지 첨부할 수 있습니다".into());
     }
     let mut decoded = vec![];
     let mut total = 0;
     for image in input {
-        if image.name.is_empty() || image.name.len() > 512 || image.data_base64.len() > 2_800_000 {
+        if image.name.is_empty()
+            || image.name.len() > 512
+            || image.data_base64.len() > MAX_IMAGE_BASE64_LEN
+        {
             return Err("이미지 이름 또는 크기를 확인하세요".into());
         }
         let bytes = STANDARD
             .decode(&image.data_base64)
             .map_err(|_| "이미지 인코딩이 올바르지 않습니다")?;
         total += bytes.len();
-        if bytes.len() > 2 * 1024 * 1024 || total > 4 * 1024 * 1024 {
+        if bytes.len() > MAX_IMAGE_BYTES || total > MAX_TOTAL_BYTES {
             return Err("이미지는 개당 2 MiB, 합계 4 MiB 이하여야 합니다".into());
         }
         if crate::repository::icon_format(&bytes) != Some(image.mime.as_str()) {
@@ -90,7 +102,7 @@ pub fn remove(root: &Path, images: &[StoredImage]) {
 
 /// 저장된 이미지를 검증해 CLI 전송용 base64로 읽는다.
 pub fn load(root: &Path, images: &[StoredImage]) -> Result<Vec<ImageInput>, String> {
-    if images.len() > 3 {
+    if images.len() > MAX_IMAGES {
         return Err("첨부 이미지 개수가 잘못되었습니다".into());
     }
     let mut total = 0;
@@ -99,11 +111,15 @@ pub fn load(root: &Path, images: &[StoredImage]) -> Result<Vec<ImageInput>, Stri
         .map(|image| {
             let mut bytes = vec![];
             std::fs::File::open(path(root, image)?)
-                .and_then(|file| file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+                // 한도보다 1바이트만 더 읽어, 큰 파일을 전부 읽지 않고도 초과를 알아낸다.
+                .and_then(|file| {
+                    file.take(MAX_IMAGE_BYTES as u64 + 1)
+                        .read_to_end(&mut bytes)
+                })
                 .map_err(|_| "첨부 이미지를 읽을 수 없습니다. 다시 첨부해주세요")?;
             total += bytes.len();
-            if bytes.len() > 2 * 1024 * 1024
-                || total > 4 * 1024 * 1024
+            if bytes.len() > MAX_IMAGE_BYTES
+                || total > MAX_TOTAL_BYTES
                 || crate::repository::icon_format(&bytes) != Some(image.mime.as_str())
             {
                 return Err("저장된 이미지 형식이 변경되었습니다".into());

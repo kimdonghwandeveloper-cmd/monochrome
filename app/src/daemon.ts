@@ -14,9 +14,7 @@ type DaemonConnection = { port: number; token: string };
 
 /** 연결 상태 */
 export type ConnectionState =
-  | { status: "connecting" }
-  | { status: "connected"; version: string }
-  | { status: "disconnected"; reason: string };
+  { status: "connecting" } | { status: "connected"; version: string } | { status: "disconnected"; reason: string };
 
 type Pending = { resolve: (body: ResponseBody) => void; reject: (error: Error) => void };
 
@@ -152,7 +150,9 @@ class DaemonClient {
   /** 세션 이벤트와 연결 목록 변경을 구독한다 */
   subscribeEvents(listener: (event: DaemonEvent) => void): () => void {
     this.eventListeners.add(listener);
-    return () => { this.eventListeners.delete(listener); };
+    return () => {
+      this.eventListeners.delete(listener);
+    };
   }
 }
 
@@ -168,31 +168,4 @@ export function useConnectionState(): ConnectionState {
     return daemon.subscribe(setState);
   }, []);
   return state;
-}
-
-/** 연결되면 요청을 한 번 보내 결과를 돌려준다 (연결이 다시 되면 다시 보낸다) */
-export function useDaemonRequest<T>(
-  request: Request,
-  pick: (body: ResponseBody) => T | undefined,
-): { data?: T; error?: string } {
-  const connection = useConnectionState();
-  const [result, setResult] = useState<{ data?: T; error?: string }>({});
-  const method = request.method;
-  useEffect(() => {
-    if (connection.status !== "connected") return;
-    let cancelled = false;
-    daemon
-      .request(request)
-      .then((body) => {
-        if (cancelled) return;
-        const data = pick(body);
-        setResult(data === undefined ? { error: `예상하지 못한 응답: ${body.kind}` } : { data });
-      })
-      .catch((error: Error) => !cancelled && setResult({ error: error.message }));
-    return () => {
-      cancelled = true;
-    };
-    // 요청 종류와 연결 상태가 바뀔 때만 다시 보낸다 (request·pick 객체는 매번 새로 만들어지므로 넣지 않는다)
-  }, [method, connection.status]);
-  return result;
 }

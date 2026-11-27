@@ -17,9 +17,10 @@ export function emptyCardState(usage: UsageWindow[] = []): CardState {
 
 /** 세션 전환과 여러 승인 요청을 반영해 실제 이벤트로 카드 상태를 갱신한다. */
 export function applyCardEvent(previous: CardState, event: AgentEvent): CardState {
-  const state = event.session_id === previous.sessionId
-    ? { ...previous, approvals: { ...previous.approvals } }
-    : { ...emptyCardState(previous.usage), sessionId: event.session_id };
+  const state =
+    event.session_id === previous.sessionId
+      ? { ...previous, approvals: { ...previous.approvals } }
+      : { ...emptyCardState(previous.usage), sessionId: event.session_id };
   const body = event.body;
   switch (body.type) {
     case "paused":
@@ -31,13 +32,19 @@ export function applyCardEvent(previous: CardState, event: AgentEvent): CardStat
       state.status = body.status;
       if (["stopped", "failed", "idle"].includes(body.status)) {
         state.approvals = {};
-        state.stage = body.status === "failed" ? "실행 실패" : body.status === "stopped" ? "실행 중지" : "다음 지시 대기";
+        state.stage =
+          body.status === "failed" ? "실행 실패" : body.status === "stopped" ? "실행 중지" : "다음 지시 대기";
       } else if (body.status === "running" || body.status === "starting") state.stage = "지시 처리 중";
       break;
     case "message":
-      if (body.role === "user") { state.task = body.text; state.stage = "지시 처리 중"; }
+      if (body.role === "user") {
+        state.task = body.text;
+        state.stage = "지시 처리 중";
+      }
       break;
-    case "tool": state.stage = `${body.name}${body.detail ? ` · ${body.detail}` : ""}`; break;
+    case "tool":
+      state.stage = `${body.name}${body.detail ? ` · ${body.detail}` : ""}`;
+      break;
     case "approval":
       state.approvals[body.request_id] = body.tool;
       state.status = "waiting";
@@ -53,21 +60,45 @@ export function applyCardEvent(previous: CardState, event: AgentEvent): CardStat
       state.stage = body.failed ? "턴 실패" : "턴 완료 · 다음 지시 대기";
       state.approvals = {};
       break;
-    case "error": state.stage = `오류 · ${body.message}`; break;
-    case "usage": state.usage = body.windows; break;
+    case "error":
+      state.stage = `오류 · ${body.message}`;
+      break;
+    case "usage":
+      state.usage = body.windows;
+      break;
   }
   return state;
 }
 
 /** 유효한 한도 창 중 사용률이 가장 높은 창을 고르고 지난 초기화 시각을 반영한다. */
 export function highestUsage(windows: UsageWindow[], now: number): UsageWindow | undefined {
-  return windows.filter((window) => Number.isFinite(window.used_percent) && window.used_percent >= 0)
-    .map((window) => ({ ...window, used_percent: window.resets_at_ms !== null && window.resets_at_ms <= now ? 0 : window.used_percent }))
-    .reduce<UsageWindow | undefined>((highest, window) => !highest || window.used_percent > highest.used_percent ? window : highest, undefined);
+  return windows
+    .filter((window) => Number.isFinite(window.used_percent) && window.used_percent >= 0)
+    .map((window) => ({
+      ...window,
+      used_percent: window.resets_at_ms !== null && window.resets_at_ms <= now ? 0 : window.used_percent,
+    }))
+    .reduce<UsageWindow | undefined>(
+      (highest, window) => (!highest || window.used_percent > highest.used_percent ? window : highest),
+      undefined,
+    );
+}
+
+/** 턴을 처리하는 중(시작·실행·승인 대기)이라 새 지시를 받을 수 없는 상태인지 확인한다. */
+export function isBusyStatus(status: string | null | undefined): boolean {
+  return status === "starting" || status === "running" || status === "waiting";
 }
 
 /** CLI 내부 상태를 카드에 표시할 한국어로 바꾼다. */
 export function statusLabel(status: string): string {
-  const labels: Record<string, string> = { idle: "유휴", starting: "시작 중", running: "실행 중", waiting: "승인 대기", paused: "일시정지", stopped: "중지됨", failed: "오류" };
+  const labels: Record<string, string> = {
+    idle: "유휴",
+    starting: "시작 중",
+    running: "실행 중",
+    waiting: "승인 대기",
+    paused: "일시정지",
+    stopped: "중지됨",
+    failed: "오류",
+  };
   return labels[status] ?? "상태 확인 필요";
 }
