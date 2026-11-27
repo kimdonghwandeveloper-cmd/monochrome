@@ -151,7 +151,14 @@ pub fn begin(
     )? {
         return Err(invalid("담당 에이전트의 세션이 아닙니다"));
     }
-    if conn.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE assigned_agent_id=?1 AND execution_state IN ('running','paused'))", [agent], |r| r.get::<_,bool>(0))? { return Err(invalid("담당 에이전트의 다른 작업을 먼저 중지하세요")); }
+    if conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE assigned_agent_id=?1 \
+         AND execution_state IN ('running','paused'))",
+        [agent],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(invalid("담당 에이전트의 다른 작업을 먼저 중지하세요"));
+    }
     conn.execute("UPDATE tasks SET session_id=?2,status='in_progress',execution_state='running',revision=revision+1,updated_at=?3 WHERE id=?1", params![id,session,crate::now_ms()])?;
     Ok(())
 }
@@ -159,6 +166,16 @@ pub fn begin(
 /// 실행을 시작하지 못한 예약을 다시 대기 상태로 돌린다.
 pub fn release(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     conn.execute("UPDATE tasks SET status='queued',execution_state='idle',revision=revision+1,updated_at=?2 WHERE id=?1 AND execution_state='running'", params![id,crate::now_ms()])?;
+    Ok(())
+}
+
+/// 데몬이 비정상 종료돼 남은 모든 실행 예약을 대기 상태로 돌린다.
+pub fn release_all_running(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE tasks SET status='queued',execution_state='idle',revision=revision+1,updated_at=?1 \
+         WHERE execution_state='running'",
+        [crate::now_ms()],
+    )?;
     Ok(())
 }
 

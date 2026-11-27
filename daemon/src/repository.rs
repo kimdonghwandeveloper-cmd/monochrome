@@ -6,6 +6,13 @@ use std::sync::{Arc, Mutex};
 
 pub type Database = Arc<Mutex<Connection>>;
 
+/// `agent_row`가 읽는 열 순서. 목록·단건 조회가 같은 순서를 쓴다.
+const AGENT_COLUMNS: &str = "id,kind,name,settings_json,command_template,icon_path";
+
+/// 에이전트(?1)의 가장 최근 세션 id를 고르는 하위 질의.
+const LATEST_SESSION: &str =
+    "SELECT id FROM sessions WHERE agent_id=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1";
+
 /// SQLite 작업을 런타임을 막지 않는 스레드에서 직렬 실행한다
 pub async fn access<T, F>(db: &Database, work: F) -> Result<T, String>
 where
@@ -30,6 +37,8 @@ fn agent_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Agent> {
     let command: Option<String> = row.get(4)?;
     let icon_path: Option<String> = row.get(5)?;
     let settings: AgentSettings = serde_json::from_str(&settings).map_err(json_error)?;
+    // settings를 Agent로 옮기기 전에 프로젝트 설정 폴더 유무를 확인한다.
+    let project_settings = std::path::Path::new(&settings.cwd).join(".claude").exists();
     let icon = icon_path.and_then(|p| {
         let bytes = std::fs::read(p).ok()?;
         let mime = icon_format(&bytes)?;
@@ -40,14 +49,14 @@ fn agent_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Agent> {
         config: AgentConfig {
             kind: AgentKind::parse(&kind).ok_or(rusqlite::Error::InvalidQuery)?,
             name: row.get(2)?,
-            settings: settings.clone(),
+            settings,
             command: command
                 .map(|s| serde_json::from_str(&s).map_err(json_error))
                 .transpose()?
                 .unwrap_or_default(),
         },
         icon,
-        project_settings: std::path::Path::new(&settings.cwd).join(".claude").exists(),
+        project_settings,
     })
 }
 
@@ -58,14 +67,17 @@ fn json_error(e: serde_json::Error) -> rusqlite::Error {
 
 /// 등록된 연결을 이름 순서로 읽는다
 pub fn list(conn: &Connection) -> rusqlite::Result<Vec<Agent>> {
-    conn.prepare("SELECT id,kind,name,settings_json,command_template,icon_path FROM agents WHERE enabled=1 ORDER BY name,id")?
-        .query_map([], agent_row)?.collect()
+    conn.prepare(&format!(
+        "SELECT {AGENT_COLUMNS} FROM agents WHERE enabled=1 ORDER BY name,id"
+    ))?
+    .query_map([], agent_row)?
+    .collect()
 }
 
 /// 식별자로 연결 한 개를 찾는다
 pub fn get(conn: &Connection, id: &str) -> rusqlite::Result<Agent> {
     conn.query_row(
-        "SELECT id,kind,name,settings_json,command_template,icon_path FROM agents WHERE id=?1",
+        &format!("SELECT {AGENT_COLUMNS} FROM agents WHERE id=?1"),
         [id],
         agent_row,
     )
@@ -96,8 +108,20 @@ pub fn save(
 
 /// 마지막 세션을 읽고, 작업 폴더가 바뀌었거나 기록이 없으면 새로 만든다
 pub fn session(conn: &Connection, agent: &Agent) -> rusqlite::Result<(String, Option<String>)> {
-    let prior = conn.query_row("SELECT id,external_session_id,cwd FROM sessions WHERE agent_id=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1",
-        [&agent.id], |r| Ok((r.get::<_,String>(0)?, r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?))).optional()?;
+    let prior = conn
+        .query_row(
+            "SELECT id,external_session_id,cwd FROM sessions WHERE agent_id=?1 \
+             ORDER BY started_at DESC,rowid DESC LIMIT 1",
+            [&agent.id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()?;
     if let Some((id, external, cwd)) = prior
         && cwd.as_deref() == Some(&agent.config.settings.cwd)
     {
@@ -172,11 +196,18 @@ pub fn record(conn: &Connection, event: &AgentEvent) -> rusqlite::Result<i64> {
         }
         _ => {}
     }
-    if matches!(&event.body, AgentEventBody::State {status} if status=="stopped" || status=="failed")
-        || matches!(&event.body, AgentEventBody::TurnCompleted { .. })
-        || matches!(&event.body, AgentEventBody::Paused)
-    {
-        tx.execute("UPDATE notifications SET resolved_at=?2 WHERE session_id=?1 AND kind='approval' AND resolved_at IS NULL",params![event.session_id,event.at_ms])?;
+    // 턴이 끝나거나 실행이 멈추면 남은 승인 요청에는 더 응답할 수 없으므로 함께 닫는다.
+    let turn_ended = match &event.body {
+        AgentEventBody::State { status } => status == "stopped" || status == "failed",
+        AgentEventBody::TurnCompleted { .. } | AgentEventBody::Paused => true,
+        _ => false,
+    };
+    if turn_ended {
+        tx.execute(
+            "UPDATE notifications SET resolved_at=?2 \
+             WHERE session_id=?1 AND kind='approval' AND resolved_at IS NULL",
+            params![event.session_id, event.at_ms],
+        )?;
     }
     crate::tasks::record(&tx, &event.session_id, event.at_ms, &event.body)?;
     tx.commit()?;
@@ -238,7 +269,7 @@ pub fn activity(conn: &Connection) -> rusqlite::Result<Vec<ActivityEntry>> {
 
 /// 마지막 세션이 일시정지 중일 때만 재개할 사용자 지시를 돌려준다.
 pub fn paused_prompt(conn: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
-    let (events, _) = history(conn, id)?;
+    let events = session_events(conn, id)?;
     let mut paused = false;
     let mut prompt = None;
     for event in events {
@@ -277,8 +308,7 @@ pub fn recover(conn: &Connection) -> rusqlite::Result<()> {
         )?;
     }
     // 예약 후 프로세스 시작 전에 중단된 경우 세션이 idle이어도 실행 예약을 해제한다.
-    conn.execute("UPDATE tasks SET status='queued',execution_state='idle',revision=revision+1,updated_at=?1 WHERE execution_state='running'", [crate::now_ms()])?;
-    Ok(())
+    crate::tasks::release_all_running(conn)
 }
 
 /// 자동 감지한 CLI 버전과 경로를 호환성 확인용 설정 기록으로 보존한다
@@ -296,26 +326,66 @@ pub fn history(
     conn: &Connection,
     id: &str,
 ) -> rusqlite::Result<(Vec<AgentEvent>, Vec<UsageWindow>)> {
-    get(conn, id)?;
-    let events = conn.prepare("SELECT event_json FROM agent_events WHERE session_id=(SELECT id FROM sessions WHERE agent_id=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1) ORDER BY id")?
-        .query_map([id], |r| { let s:String=r.get(0)?; serde_json::from_str(&s).map_err(json_error) })?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let usage = conn.prepare("SELECT window_label,window_minutes,used_percent,resets_at,source FROM usage_snapshots WHERE agent_id=?1 AND id IN (SELECT MAX(id) FROM usage_snapshots WHERE agent_id=?1 GROUP BY window_label,source) ORDER BY id")?
-        .query_map([id], |r| Ok(UsageWindow {label:r.get(0)?,window_minutes:r.get(1)?,used_percent:r.get(2)?,resets_at_ms:r.get(3)?,source:r.get(4)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let events = session_events(conn, id)?;
+    // 한도 창(이름·출처)마다 가장 마지막에 수집한 값만 고른다.
+    let usage = conn
+        .prepare(
+            "SELECT window_label,window_minutes,used_percent,resets_at,source \
+             FROM usage_snapshots WHERE agent_id=?1 AND id IN \
+             (SELECT MAX(id) FROM usage_snapshots WHERE agent_id=?1 GROUP BY window_label,source) \
+             ORDER BY id",
+        )?
+        .query_map([id], |r| {
+            Ok(UsageWindow {
+                label: r.get(0)?,
+                window_minutes: r.get(1)?,
+                used_percent: r.get(2)?,
+                resets_at_ms: r.get(3)?,
+                source: r.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok((events, usage))
+}
+
+/// 없는 에이전트는 오류로 알리고, 마지막 세션의 이벤트 전체를 저장 순서로 읽는다.
+/// 사용량이 필요 없는 호출(일시정지 지시·첨부 조회)이 한도 질의를 건너뛰게 한다.
+fn session_events(conn: &Connection, id: &str) -> rusqlite::Result<Vec<AgentEvent>> {
+    get(conn, id)?;
+    conn.prepare(&format!(
+        "SELECT event_json FROM agent_events WHERE session_id=({LATEST_SESSION}) ORDER BY id"
+    ))?
+    .query_map([id], |r| {
+        let text: String = r.get(0)?;
+        serde_json::from_str(&text).map_err(json_error)
+    })?
+    .collect()
 }
 
 /// 마지막 세션의 최근 200건만 저장 순서대로 반환한다.
 pub fn terminal_history(conn: &Connection, id: &str) -> rusqlite::Result<Vec<TerminalEntry>> {
     get(conn, id)?;
-    let mut entries = conn.prepare("SELECT id,event_json FROM agent_events WHERE session_id=(SELECT id FROM sessions WHERE agent_id=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1) ORDER BY id DESC LIMIT 200")?
-        .query_map([id], |row| { let text: String = row.get(1)?; Ok(TerminalEntry { id: row.get(0)?, event: serde_json::from_str(&text).map_err(json_error)? }) })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    // 최신 200건을 고르기 위해 역순으로 읽은 뒤 표시 순서로 되돌린다.
+    let mut entries = conn
+        .prepare(&format!(
+            "SELECT id,event_json FROM agent_events WHERE session_id=({LATEST_SESSION}) \
+             ORDER BY id DESC LIMIT 200"
+        ))?
+        .query_map([id], |row| {
+            let text: String = row.get(1)?;
+            Ok(TerminalEntry {
+                id: row.get(0)?,
+                event: serde_json::from_str(&text).map_err(json_error)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     entries.reverse();
     Ok(entries)
 }
 
 /// 마지막 사용자 메시지 뒤에 기록한 첨부를 읽어 일시정지 재개에 사용한다.
 pub fn last_images(conn: &Connection, id: &str) -> rusqlite::Result<Vec<StoredImage>> {
-    let (events, _) = history(conn, id)?;
+    let events = session_events(conn, id)?;
     let mut images = vec![];
     for event in events {
         match event.body {
@@ -342,11 +412,25 @@ pub fn image_refs(conn: &Connection, id: &str) -> rusqlite::Result<Vec<StoredIma
 
 /// 표시 이력이 잘려도 DB의 실제 세션 상태와 일시정지 의도를 유지한다.
 pub fn terminal_status(conn: &Connection, id: &str) -> rusqlite::Result<String> {
-    let row = conn.query_row("SELECT id,status FROM sessions WHERE agent_id=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1", [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).optional()?;
+    let row = conn
+        .query_row(
+            "SELECT id,status FROM sessions WHERE agent_id=?1 \
+             ORDER BY started_at DESC,rowid DESC LIMIT 1",
+            [id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
     let Some((session, status)) = row else {
         return Ok("idle".into());
     };
-    let last: Option<String> = conn.query_row("SELECT json_extract(event_json,'$.body.type') FROM agent_events WHERE session_id=?1 ORDER BY id DESC LIMIT 1", [&session], |row| row.get(0)).optional()?;
+    let last: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(event_json,'$.body.type') FROM agent_events \
+             WHERE session_id=?1 ORDER BY id DESC LIMIT 1",
+            [&session],
+            |row| row.get(0),
+        )
+        .optional()?;
     Ok(
         if status == "stopped" && last.as_deref() == Some("paused") {
             "paused".into()
