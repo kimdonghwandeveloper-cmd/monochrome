@@ -200,19 +200,53 @@
 
 ## Phase 5 — 에이전트 간 소통
 
+**설계 조사 기록 (2026-11-30):** 공개 프로젝트(mcp_agent_mail, Patchcord, agmsg)와 Claude Code(Agent Teams, Channels)·Codex app-server 문서를 조사해 아래 방안을 더했다. 1-5의 결정(직접 만든 MCP 서버 + SQLite)은 그대로 유지한다. A2A, ACP, claude-squad, Claude Code 훅 문서는 아직 조사하지 않았다. 5-4의 메시지 형식과 5-6의 수치는 조사를 바탕으로 정한 제안이며, 구현하면서 조정한다.
+
 - **5-1.** 메시지 통로를 구현한다(1-5에서 고른 방식).
   - 에이전트에게 주는 도구: `send_message`, `read_inbox`, `claim_task`
+  - 에이전트마다 고정 이름을 두고, 메시지는 대화 묶음(스레드)과 답장 대상(`parent_msg_id`)으로 연결한다. (mcp_agent_mail 방식)
+  - 받은 메시지 중 처리하지 않은 `request`가 있으면 새 `request`를 보내지 못하게 한다. 쌓이기만 하고 처리되지 않는 메시지를 줄이기 위해서다. (Patchcord 방식)
+  - `send_message`에 `interrupt` 값을 둔다. 참이면 실행 중인 턴에 바로 넣고, 거짓이면 다음 턴까지 기다린다. (Codex 하위 에이전트 `send_input` 방식)
+  - `claim_task`는 Claude Code Agent Teams와 같은 규칙을 따른다. 가져가기는 원자적으로 처리하고, 의존 작업이 끝나지 않은 작업은 가져갈 수 없다. 작업 잠금에는 만료 시간을 두고 데몬이 만료를 처리한다.
+  - 파일 잠금은 강제가 아닌 권고용으로 둔다. 누가 어떤 파일을 고치는지 보여 주되 교착을 만들지 않기 위해서다. (mcp_agent_mail 방식)
+  - Agent Teams 자체는 쓰지 않는다. 실험 기능이고 Claude 세션끼리만 통하기 때문이다.
 - **5-2.** 모든 메시지를 데몬을 거쳐 SQLite에 저장한다.
+  - 메시지마다 종류, `root_id`, `parent_msg_id`, `hop`(전달 횟수), `requires_ack`, `expires_at`, 전달 상태를 저장한다.
+  - Codex 턴을 시작할 때 `root_id`·`parent_msg_id`를 `rootTurnId`·`parentTurnId`로 넘겨 Codex 기록에서도 원인 관계가 보이게 한다.
 - **5-3.** 쉬고 있는 에이전트를 깨운다.
   - 메시지가 오면 해당 세션을 이어서 실행하면서 메시지를 새 지시로 넣는다.
   - Codex는 메시지가 오면 바로 반응하는 이벤트 방식이 없으므로, 데몬이 깨우는 역할을 맡는다.
+  - 에이전트 상태에 따라 전달 방식을 나눈다.
+
+    | 상태 | Codex (app-server) | Claude Code |
+    |---|---|---|
+    | 작업 중 | `turn/steer` (`expectedTurnId`로 엇갈림 방지) | Channels 알림으로 실행 중 세션에 넣기 (선택) |
+    | 쉬는 중 | `thread/resume` 후 `turn/start` | `--resume`으로 이어 실행 |
+    | 참고만 할 내용 | `thread/inject_items` (턴을 새로 열지 않음) | 다음 턴에 함께 전달 |
+
+  - Claude Channels는 연구 미리보기 기능이다. 실행할 때 `--channels`를 켜야 하고, 새 MCP 버전과 연결하면 메시지가 전달되지 않는 문제가 보고되어 `MCP_PROTOCOL_NEGOTIATION=legacy`가 필요하다. 그래서 `--resume` 방식을 기본 경로로 두고, Channels는 검증한 뒤 추가한다.
+  - app-server가 과부하 오류(-32001)를 주면 대기 시간을 늘려 가며 다시 시도한다.
 - **5-4.** 작업 인계 형식을 정한다: 인계 노트, 관련 파일, 다음 단계.
+  - 받는 에이전트는 보낸 쪽 대화 기록을 보지 못한다. 인계 노트만 읽고 일을 이어받을 수 있어야 한다.
+  - 메시지 종류: `handoff`, `request`, `reply`, `ack`, `fyi`
+  - 인계 본문(Markdown): 목표와 완료 기준 / 현재 상태(브랜치·커밋) / 수정한 파일과 잡고 있는 잠금 / 막힌 점 / 다음 단계 하나 / 검증 명령
+  - 관련 파일은 내용을 붙여 넣지 않고 경로로 넘긴다.
 - **5-5.** "에이전트 대화" 화면을 만든다.
   - 메시지 목록, 받는 대상 선택, 사용자 끼어들기
+  - 대화 묶음별로 보여 주고, 전달 횟수와 남은 한도를 함께 표시한다.
 - **5-6.** 무한 대화를 막는 장치를 둔다.
   - 한 작업당 최대 메시지 수, 최대 실행 시간
   - 사람의 확인이 필요한 지점을 둔다.
-  - 이유: 구독 플랜은 일반적인 개인 사용을 전제로 한다.
+  - 이유: 구독 플랜은 일반적인 개인 사용을 전제로 한다. Anthropic은 Agent Teams가 단일 세션보다 토큰을 약 7배 쓴다고 안내한다(plan 모드 기준).
+  - 규칙은 프롬프트로 부탁하지 않고 데몬이 직접 강제한다.
+    - 같은 `root_id` 안에서 전달 횟수가 상한(초안 6~8)을 넘으면 사용자에게만 전달한다.
+    - 만료된 메시지(`expires_at`)로는 깨우지 않는다.
+    - `request`와 `handoff`만 에이전트를 깨운다. `ack`, `fyi`, 인사 메시지로는 깨우지 않는다.
+    - 에이전트별로 깨우는 간격에 대기 시간을 두고, 몰려온 메시지는 한 번에 묶어 전달한다.
+    - 두 에이전트가 작업 상태 변화 없이 정해진 횟수만큼 주고받으면 그 대화를 일시정지한다.
+    - 같은 받는 사람·본문·`root_id`의 메시지가 짧은 시간 안에 반복되면 한 번만 전달한다.
+    - 병합·삭제 같은 위험한 요청에는 사람의 확인을 요구하고, 전체 대화를 멈추는 스위치를 둔다.
+  - 다른 에이전트가 보낸 내용은 신뢰할 수 없는 내용으로 표시해 넘긴다(Codex `AdditionalContextKind::Untrusted`, Claude `<channel source=...>` 태그). 에이전트끼리 프롬프트를 조작하는 것을 막기 위해서다.
 
 ---
 
@@ -304,4 +338,6 @@
 - Paseo — Tauri에서 Electron으로 옮긴 이유: [https://paseo.sh/blog/i-was-wrong-about-electron](https://paseo.sh/blog/i-was-wrong-about-electron)
 - agmsg: [https://github.com/orangewk/agmsg](https://github.com/orangewk/agmsg)
 - Patchcord: [https://github.com/ppravdin/patchcord](https://github.com/ppravdin/patchcord)
+- mcp_agent_mail (Rust 판): [https://github.com/Dicklesworthstone/mcp_agent_mail_rust](https://github.com/Dicklesworthstone/mcp_agent_mail_rust)
+- Codex App Server (`turn/steer`, `thread/inject_items`): [https://developers.openai.com/codex/app-server](https://developers.openai.com/codex/app-server)
 - CodexBar (사용량 수집 방식 참고): [https://github.com/steipete/CodexBar](https://github.com/steipete/CodexBar)
