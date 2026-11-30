@@ -336,7 +336,7 @@
 - Claude Code Agent Teams: [https://code.claude.com/docs/en/agent-teams](https://code.claude.com/docs/en/agent-teams)
 - Codex hooks: [https://developers.openai.com/codex/hooks](https://developers.openai.com/codex/hooks)
 - Paseo — Tauri에서 Electron으로 옮긴 이유: [https://paseo.sh/blog/i-was-wrong-about-electron](https://paseo.sh/blog/i-was-wrong-about-electron)
-- agmsg: [https://github.com/orangewk/agmsg](https://github.com/orangewk/agmsg)
+- agmsg: [https://github.com/fujibee/agmsg](https://github.com/fujibee/agmsg)
 - Patchcord: [https://github.com/ppravdin/patchcord](https://github.com/ppravdin/patchcord)
 - mcp_agent_mail (Rust 판): [https://github.com/Dicklesworthstone/mcp_agent_mail_rust](https://github.com/Dicklesworthstone/mcp_agent_mail_rust)
 - Codex App Server (`turn/steer`, `thread/inject_items`): [https://developers.openai.com/codex/app-server](https://developers.openai.com/codex/app-server)
